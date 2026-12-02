@@ -76,6 +76,7 @@ from graphql import (
     is_leaf_type,
     is_list_type,
     is_non_null_type,
+    is_required_input_field,
     is_wrapping_type,
     print_ast,
     specified_directives,
@@ -155,23 +156,16 @@ def ast_from_value(value: Any, type_: GraphQLInputType) -> Optional[ValueNode]:
 
     Produce a GraphQL Value AST given a Python object.
 
-    :raises graphql.error.GraphQLError:
-        instead of returning None if we receive an Undefined
-        of if we receive a Null value for a Non-Null type.
+    :raises graphql.error.GraphQLError: if the value is Undefined, null for a
+        Non-Null type, or an invalid input object.
     """
-    return _ast_from_value(value, type_, strict=False)
-
-
-def _ast_from_value(
-    value: Any, type_: GraphQLInputType, *, strict: bool
-) -> Optional[ValueNode]:
     if isinstance(value, DSLVariable):
         return value.set_type(type_).ast_variable_name
 
     if is_non_null_type(type_):
         type_ = cast(GraphQLNonNull, type_)
         inner_type = type_.of_type
-        ast_value = _ast_from_value(value, inner_type, strict=strict)
+        ast_value = ast_from_value(value, inner_type)
         if isinstance(ast_value, NullValueNode):
             raise GraphQLError(
                 "Received Null value for a Non-Null type " f"{inspect(inner_type)}."
@@ -191,38 +185,40 @@ def _ast_from_value(
     if is_list_type(type_):
         type_ = cast(GraphQLList, type_)
         item_type = type_.of_type
-        if strict:
-            is_list_value = is_iterable(value)
+        if is_input_object_type(get_named_type(item_type)):
+            # Older graphql-core releases count memoryview as an input list.
+            is_list_value = is_iterable(value) and not isinstance(value, memoryview)
         else:
             is_list_value = isinstance(value, Iterable) and not isinstance(value, str)
         if is_list_value:
-            maybe_value_nodes = (
-                _ast_from_value(item, item_type, strict=strict) for item in value
-            )
+            maybe_value_nodes = (ast_from_value(item, item_type) for item in value)
             value_nodes = tuple(node for node in maybe_value_nodes if node)
             return ListValueNode(values=value_nodes)
-        return _ast_from_value(value, item_type, strict=strict)
+        return ast_from_value(value, item_type)
 
     # Populate the fields of the input object by creating ASTs from each value in the
     # Python dict according to the fields in the input type.
     if is_input_object_type(type_):
         if not isinstance(value, Mapping):
-            if strict:
-                raise GraphQLError(
-                    f"Expected value of type '{type_}' to be an object, "
-                    f"found: {inspect(value)}."
-                )
-            return None
+            raise GraphQLError(
+                f"Expected value of type '{type_}' to be an object, "
+                f"found: {inspect(value)}."
+            )
         type_ = cast(GraphQLInputObjectType, type_)
         fields = type_.fields
-        if strict:
-            for name in value:
-                if name not in fields:
-                    raise GraphQLError(
-                        f"Field {inspect(name)} is not defined by type '{type_}'."
-                    )
+        for name in value:
+            if name not in fields:
+                raise GraphQLError(
+                    f"Field {inspect(name)} is not defined by type '{type_}'."
+                )
+        for field_name, field in fields.items():
+            if field_name not in value and is_required_input_field(field):
+                raise GraphQLError(
+                    f"Field '{type_}.{field_name}' of required type '{field.type}' "
+                    "was not provided."
+                )
         field_items = (
-            (field_name, _ast_from_value(value[field_name], field.type, strict=strict))
+            (field_name, ast_from_value(value[field_name], field.type))
             for field_name, field in fields.items()
             if field_name in value
         )
@@ -460,9 +456,7 @@ class DSLDirective:
                     name=NameNode(value=key),
                     value=cast(
                         ValueNode,
-                        _ast_from_value(
-                            value, self.directive_def.args[key].type, strict=True
-                        ),
+                        ast_from_value(value, self.directive_def.args[key].type),
                     ),
                 )
                 for key, value in kwargs.items()
@@ -972,7 +966,7 @@ class DSLVariableDefinitions:
                 default_value=(
                     None
                     if var.default_value is None
-                    else _ast_from_value(var.default_value, var.type, strict=True)
+                    else ast_from_value(var.default_value, var.type)
                 ),
                 directives=cast(Tuple[ConstDirectiveNode, ...], var.directives_ast),
             )
@@ -1189,7 +1183,7 @@ class DSLField(DSLSelectableWithAlias, DSLFieldSelector):
                 name=NameNode(value=name),
                 value=cast(
                     ValueNode,
-                    _ast_from_value(value, self._get_argument(name).type, strict=True),
+                    ast_from_value(value, self._get_argument(name).type),
                 ),
             )
             for name, value in kwargs.items()
