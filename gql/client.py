@@ -24,10 +24,14 @@ from typing import (
 from anyio import fail_after
 from graphql import (
     ExecutionResult,
+    GraphQLError,
     GraphQLSchema,
     IntrospectionQuery,
+    NonNullTypeNode,
     build_ast_schema,
+    get_operation_ast,
     parse,
+    print_ast,
     validate,
 )
 from tenacity import (
@@ -48,6 +52,10 @@ from .utilities import parse_result as parse_result_fn
 from .utils import str_first_element
 
 log = logging.getLogger(__name__)
+
+
+class _MissingVariableError(GraphQLError):
+    """A required variable was omitted from the request."""
 
 
 class Client:
@@ -83,6 +91,7 @@ class Client:
         parse_results: bool = False,
         batch_interval: float = 0,
         batch_max: int = 10,
+        check_required_variables: bool = False,
     ):
         """Initialize the client with the given parameters.
 
@@ -103,6 +112,8 @@ class Client:
         :param batch_interval: Time to wait in seconds for batching requests together.
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
+        :param check_required_variables: With a schema, check that the selected
+            operation's required variables are present before sending the request.
         """
 
         if introspection:
@@ -155,6 +166,7 @@ class Client:
         self.parse_results = parse_results
         self.batch_interval = batch_interval
         self.batch_max = batch_max
+        self.check_required_variables = check_required_variables
 
     @property
     def batching_enabled(self) -> bool:
@@ -169,6 +181,29 @@ class Client:
         validation_errors = validate(self.schema, request.document)
         if validation_errors:
             raise validation_errors[0]
+
+    def _validate_request(self, request: GraphQLRequest) -> None:
+        self.validate(request)
+        if not self.check_required_variables:
+            return
+
+        operation = get_operation_ast(request.document, request.operation_name)
+        if operation is None:
+            return
+
+        variable_values = request.variable_values
+        for definition in operation.variable_definitions or ():
+            name = definition.variable.name.value
+            if (
+                isinstance(definition.type, NonNullTypeNode)
+                and definition.default_value is None
+                and (variable_values is None or name not in variable_values)
+            ):
+                raise _MissingVariableError(
+                    f"Variable '${name}' of required type "
+                    f"'{print_ast(definition.type)}' was not provided.",
+                    definition,
+                )
 
     def _build_schema_from_introspection(
         self, execution_result: ExecutionResult
@@ -898,9 +933,9 @@ class SyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client._validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1038,12 +1073,12 @@ class SyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        # Validate document
+        # Validate requests
         if self.client.schema:
 
             if validate_document:
                 for req in requests:
-                    self.client.validate(req)
+                    self.client._validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1316,9 +1351,9 @@ class AsyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client._validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1475,9 +1510,9 @@ class AsyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client._validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1617,12 +1652,12 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport execute_batch method."""
 
-        # Validate document
+        # Validate requests
         if self.client.schema:
 
             if validate_document:
                 for req in requests:
-                    self.client.validate(req)
+                    self.client._validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1924,7 +1959,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         if retry_connect is True:
             # By default, retry again and again, with maximum 60 seconds
             # between retries
-            self.retry_connect = retry(
+            self.retry_connect: _Decorator = retry(
                 retry=retry_if_exception_type(Exception),
                 wait=wait_exponential(max=60),
             )
@@ -1935,10 +1970,12 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
             self.retry_connect = retry_connect
 
         if retry_execute is True:
-            # By default, retry 5 times, except if we receive a TransportQueryError
-            self.retry_execute = retry(
+            # Skip retries for transport query errors and missing variables.
+            self.retry_execute: _Decorator = retry(
                 retry=retry_if_exception_type(Exception)
-                & retry_unless_exception_type(TransportQueryError),
+                & retry_unless_exception_type(
+                    (TransportQueryError, _MissingVariableError)
+                ),
                 stop=stop_after_attempt(5),
                 wait=wait_exponential(),
             )
