@@ -615,6 +615,8 @@ async def test_custom_scalar_serialize_variables_schema_from_introspection(
 
         schema = session.client.schema
 
+        assert schema is not None
+
         # Updating the Money Scalar in the schema
         # We cannot replace it because some other objects keep a reference
         # to the existing Scalar

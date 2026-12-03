@@ -1612,6 +1612,7 @@ async def test_aiohttp_reconnecting_session(aiohttp_server):
 async def test_aiohttp_reconnecting_session_retries(aiohttp_server, retries):
     from aiohttp import web
 
+    from gql.client import ReconnectingAsyncClientSession
     from gql.transport.aiohttp import AIOHTTPTransport
 
     async def handler(request):
@@ -1634,6 +1635,8 @@ async def test_aiohttp_reconnecting_session_retries(aiohttp_server, retries):
         reconnecting=True, retry_execute=retries, retry_connect=retries
     )
 
+    assert isinstance(session, ReconnectingAsyncClientSession)
+
     assert session._execute_with_retries == session._execute_once
     assert session._connect_with_retries == session.transport.connect
 
@@ -1646,6 +1649,7 @@ async def test_aiohttp_reconnecting_session_start_connecting_task_twice(
 ):
     from aiohttp import web
 
+    from gql.client import ReconnectingAsyncClientSession
     from gql.transport.aiohttp import AIOHTTPTransport
 
     async def handler(request):
@@ -1665,6 +1669,8 @@ async def test_aiohttp_reconnecting_session_start_connecting_task_twice(
     client = Client(transport=transport)
 
     session = await client.connect_async(reconnecting=True)
+
+    assert isinstance(session, ReconnectingAsyncClientSession)
 
     await session.start_connecting_task()
 
@@ -1915,6 +1921,6 @@ async def test_aiohttp_type_error_execute(aiohttp_server):
     async with Client(transport=transport) as session:
 
         with pytest.raises(TypeError) as exc_info:
-            await session.execute("qmlsdkfj")
+            await session.execute("qmlsdkfj")  # type: ignore[call-overload]
 
         assert "request should be a GraphQLRequest object" in str(exc_info.value)
