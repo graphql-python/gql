@@ -4,7 +4,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from graphql import ExecutionResult, build_ast_schema, parse
+from graphql import ExecutionResult, GraphQLError, build_ast_schema, build_schema, parse
 
 from gql import Client, GraphQLRequest, gql
 from gql.transport import Transport
@@ -107,6 +107,102 @@ def test_no_schema_no_transport_exception():
     assert "You need to provide either a transport or a schema to the Client." in str(
         exc_info.value
     )
+
+
+@pytest.fixture
+def client_with_mock_transport() -> tuple[Client, mock.Mock]:
+    schema = build_schema("type Query { value(skip: Int!): Int }")
+    transport = mock.create_autospec(Transport, instance=True)
+    client = Client(schema=schema, transport=transport)
+    client.check_required_variables = True
+    return client, transport
+
+
+def test_execute_rejects_missing_required_variable(client_with_mock_transport):
+    client, transport = client_with_mock_transport
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    request = gql("query ($skip: Int!) { value(skip: $skip) }")
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*was not provided"):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
+def test_execute_batch_rejects_missing_required_variable(client_with_mock_transport):
+    client, transport = client_with_mock_transport
+    transport.execute_batch.return_value = [ExecutionResult(data={"value": 1})] * 2
+    request = gql("query ($skip: Int!) { value(skip: $skip) }")
+    valid_request = gql("{ value(skip: 0) }")
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*was not provided"):
+        client.execute_batch([valid_request, request])
+
+    transport.execute_batch.assert_not_called()
+
+
+def test_execute_batch_validates_variables_for_selected_operation(
+    client_with_mock_transport,
+):
+    client, transport = client_with_mock_transport
+    transport.execute_batch.return_value = [
+        ExecutionResult(data={"value": 1}),
+        ExecutionResult(data={"value": 0}),
+    ]
+    document = gql("""
+        query WithValue($skip: Int!) { value(skip: $skip) }
+        query WithDefault($skip: Int! = 1) { value(skip: $skip) }
+        """)
+    with_default = GraphQLRequest(document, operation_name="WithDefault")
+    with_value = GraphQLRequest(
+        document, operation_name="WithValue", variable_values={"skip": 0}
+    )
+    requests = [with_default, with_value]
+
+    assert client.execute_batch(requests) == [{"value": 1}, {"value": 0}]
+    transport.execute_batch.assert_called_once_with(requests)
+
+
+def test_required_variable_check_without_schema():
+    transport = mock.create_autospec(Transport, instance=True)
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    client = Client(transport=transport, check_required_variables=True)
+    request = gql("query ($skip: Int!) { value(skip: $skip) }")
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+def test_required_variable_check_before_serializing_an_empty_dict():
+    transport = mock.create_autospec(Transport, instance=True)
+    client = Client(
+        schema="type Query { value(skip: Int!): Int }",
+        transport=transport,
+        check_required_variables=True,
+        serialize_variables=True,
+    )
+    request = GraphQLRequest(
+        "query ($skip: Int!) { value(skip: $skip) }", variable_values={}
+    )
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*was not provided"):
+        client.execute(request)
+    transport.execute.assert_not_called()
+
+
+def test_required_variable_check_without_selected_operation(client_with_mock_transport):
+    client, transport = client_with_mock_transport
+    request = gql("""
+        query First($skip: Int!) { value(skip: $skip) }
+        query Second { value(skip: 1) }
+        """)
+    transport.execute.return_value = ExecutionResult(
+        errors=[GraphQLError("Must provide operation name")]
+    )
+
+    with pytest.raises(TransportQueryError, match="Must provide operation name"):
+        client.execute(request)
+    transport.execute.assert_called_once_with(request)
 
 
 @pytest.mark.online
