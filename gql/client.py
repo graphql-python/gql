@@ -1921,6 +1921,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         self._reconnect_request_event = asyncio.Event()
         self._connected_event = asyncio.Event()
 
+        self.retry_connect: _Decorator
         if retry_connect is True:
             # By default, retry again and again, with maximum 60 seconds
             # between retries
@@ -1934,6 +1935,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
             assert callable(retry_connect)
             self.retry_connect = retry_connect
 
+        self.retry_execute: _Decorator
         if retry_execute is True:
             # By default, retry 5 times, except if we receive a TransportQueryError
             self.retry_execute = retry(
