@@ -13,6 +13,7 @@ from typing import (
     Generator,
     List,
     Literal,
+    NoReturn,
     Optional,
     Tuple,
     TypeVar,
@@ -736,11 +737,8 @@ class Client:
                 generator_task = asyncio.ensure_future(
                     async_generator.__anext__(), loop=loop
                 )
-                result: Union[
-                    Dict[str, Any], ExecutionResult
-                ] = loop.run_until_complete(
-                    generator_task
-                )  # type: ignore
+                result = loop.run_until_complete(generator_task)
+                assert isinstance(result, (dict, ExecutionResult))
                 yield result
 
         except StopAsyncIteration:
@@ -757,7 +755,9 @@ class Client:
             # Then reraise the exception
             raise
 
-    async def connect_async(self, reconnecting=False, **kwargs):
+    async def connect_async(
+        self, reconnecting: bool = False, **kwargs: Any
+    ) -> "AsyncClientSession":
         r"""Connect asynchronously with the underlying async transport to
         produce a session.
 
@@ -800,18 +800,19 @@ class Client:
 
         return self.session
 
-    async def close_async(self):
+    async def close_async(self) -> None:
         """Close the async transport and stop the optional reconnecting task."""
+        assert isinstance(self.session, AsyncClientSession)
 
         await self.session.close()
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "AsyncClientSession":
         return await self.connect_async()
 
-    async def __aexit__(self, exc_type, exc, tb):
+    async def __aexit__(self, *args: Any) -> None:
         await self.close_async()
 
-    def connect_sync(self):
+    def connect_sync(self) -> "SyncClientSession":
         r"""Connect synchronously with the underlying sync transport to
         produce a session.
 
@@ -845,7 +846,7 @@ class Client:
 
         return self.session
 
-    def close_sync(self):
+    def close_sync(self) -> None:
         """Close the sync session and the sync transport.
 
         If batching is enabled, this will block until the remaining queries in the
@@ -855,10 +856,10 @@ class Client:
 
         self.session.close()
 
-    def __enter__(self):
+    def __enter__(self) -> "SyncClientSession":
         return self.connect_sync()
 
-    def __exit__(self, *args):
+    def __exit__(self, *args: Any) -> None:
         self.close_sync()
 
 
@@ -1228,7 +1229,7 @@ class SyncClientSession:
 
         return future
 
-    def connect(self):
+    def connect(self) -> None:
         """Connect the transport and initialize the batch threading loop if batching
         is enabled."""
 
@@ -1241,7 +1242,7 @@ class SyncClientSession:
 
         self.transport.connect()
 
-    def close(self):
+    def close(self) -> None:
         """Close the transport and cleanup the batching thread if batching is enabled.
 
         Will wait until all the remaining requests in the batch processing queue
@@ -1271,7 +1272,8 @@ class SyncClientSession:
         self.client._build_schema_from_introspection(execution_result)
 
     @property
-    def transport(self):
+    def transport(self) -> Transport:
+        assert isinstance(self.client.transport, Transport)
         return self.client.transport
 
 
@@ -1825,7 +1827,7 @@ class AsyncClientSession:
 
         return future
 
-    async def _batch_init(self):
+    async def _batch_init(self) -> None:
         """Initialize the batch task loop if batching is enabled."""
         if self.client.batching_enabled:
             self.batch_queue: asyncio.Queue = asyncio.Queue()
@@ -1833,7 +1835,7 @@ class AsyncClientSession:
             self._batch_task_stopped_event = asyncio.Event()
             self._batch_task = asyncio.create_task(self._batch_loop())
 
-    async def _batch_cleanup(self):
+    async def _batch_cleanup(self) -> None:
         """Cleanup the batching task if batching is enabled."""
         if hasattr(self, "_batch_task_stopped_event"):
             # Send a None in the queue to indicate that the batching task must stop
@@ -1844,7 +1846,7 @@ class AsyncClientSession:
             # Wait for the task to process remaining requests and stop
             await self._batch_task_stopped_event.wait()
 
-    async def connect(self):
+    async def connect(self) -> None:
         """Connect the transport and initialize the batch task loop if batching
         is enabled."""
 
@@ -1856,7 +1858,7 @@ class AsyncClientSession:
             await self.transport.close()
             raise e
 
-    async def close(self):
+    async def close(self) -> None:
         """Close the transport and cleanup the batching task if batching is enabled.
 
         Will wait until all the remaining requests in the batch processing queue
@@ -1881,7 +1883,8 @@ class AsyncClientSession:
         self.client._build_schema_from_introspection(execution_result)
 
     @property
-    def transport(self):
+    def transport(self) -> AsyncTransport:
+        assert isinstance(self.client.transport, AsyncTransport)
         return self.client.transport
 
 
@@ -1916,7 +1919,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
             to provide specific retries parameters for this method.
         """
         self.client = client
-        self._connect_task = None
+        self._connect_task: Optional[asyncio.Task[Any]] = None
 
         self._reconnect_request_event = asyncio.Event()
         self._connected_event = asyncio.Event()
@@ -1955,7 +1958,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         self._execute_with_retries = self.retry_execute(self._execute_once)
         self._connect_with_retries = self.retry_connect(self.transport.connect)
 
-    async def _connection_loop(self):
+    async def _connection_loop(self) -> NoReturn:
         """Coroutine used for the connection task.
 
         - try to connect to the transport with retries
@@ -1977,7 +1980,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
             await self._reconnect_request_event.wait()
             await self.transport.close()
 
-    async def start_connecting_task(self):
+    async def start_connecting_task(self) -> None:
         """Start the task responsible to restart the connection
         of the transport when requested by an event.
         """
@@ -1988,13 +1991,13 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
             await self._connected_event.wait()
 
-    async def stop_connecting_task(self):
+    async def stop_connecting_task(self) -> None:
         """Stop the connecting task."""
         if self._connect_task is not None:
             self._connect_task.cancel()
             self._connect_task = None
 
-    async def connect(self):
+    async def connect(self) -> None:
         """Start the connect task and initialize the batch task loop if batching
         is enabled."""
 
@@ -2002,7 +2005,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
         await self.start_connecting_task()
 
-    async def close(self):
+    async def close(self) -> None:
         """Stop the connect task and cleanup the batching task
         if batching is enabled."""
         await self._batch_cleanup()

@@ -503,6 +503,7 @@ async def test_phoenix_channel_unsubscribe_error_forcing(server, query_str):
     query = gql(query_str)
     with pytest.raises(TransportProtocolError):
         async with Client(transport=transport) as session:
+            assert isinstance(session.transport, PhoenixChannelWebsocketsTransport)
             async for _result in session.subscribe(query):
                 await session.transport._send_stop_message(2)
                 await asyncio.sleep(10 * MS)
