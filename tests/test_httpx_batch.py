@@ -409,6 +409,7 @@ async def test_httpx_async_batch_query_with_extensions(aiohttp_server):
             query, get_execution_result=True
         )
 
+        assert execution_results[0].extensions is not None
         assert execution_results[0].extensions["key1"] == "val1"
 
 

@@ -1108,6 +1108,7 @@ async def test_httpx_query_with_extensions(aiohttp_server):
 
         execution_result = await session.execute(query, get_execution_result=True)
 
+        assert execution_result.extensions is not None
         assert execution_result.extensions["key1"] == "val1"
 
 
@@ -1293,6 +1294,7 @@ async def test_httpx_reconnecting_session(aiohttp_server):
 async def test_httpx_reconnecting_session_retries(aiohttp_server, retries):
     from aiohttp import web
 
+    from gql.client import ReconnectingAsyncClientSession
     from gql.transport.httpx import HTTPXAsyncTransport
 
     async def handler(request):
@@ -1315,6 +1317,8 @@ async def test_httpx_reconnecting_session_retries(aiohttp_server, retries):
         reconnecting=True, retry_execute=retries, retry_connect=retries
     )
 
+    assert isinstance(session, ReconnectingAsyncClientSession)
+
     assert session._execute_with_retries == session._execute_once
     assert session._connect_with_retries == session.transport.connect
 
@@ -1328,6 +1332,7 @@ async def test_httpx_reconnecting_session_start_connecting_task_twice(
 ):
     from aiohttp import web
 
+    from gql.client import ReconnectingAsyncClientSession
     from gql.transport.httpx import HTTPXAsyncTransport
 
     async def handler(request):
@@ -1347,6 +1352,8 @@ async def test_httpx_reconnecting_session_start_connecting_task_twice(
     client = Client(transport=transport)
 
     session = await client.connect_async(reconnecting=True)
+
+    assert isinstance(session, ReconnectingAsyncClientSession)
 
     await session.start_connecting_task()
 

@@ -247,6 +247,9 @@ async def test_phoenix_channel_subscription_no_break(server, subscription_str):
         subscription = gql(subscription_str.format(count=count))
 
         async with Client(transport=transport) as session:
+
+            assert isinstance(session.transport, PhoenixChannelWebsocketsTransport)
+
             async for result in session.subscribe(subscription):
                 number = result["countdown"]["number"]
                 print(f"Number received: {number}")
