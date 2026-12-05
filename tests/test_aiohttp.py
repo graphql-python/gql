@@ -1412,6 +1412,7 @@ async def test_aiohttp_query_with_extensions(aiohttp_server):
 
         execution_result = await session.execute(query, get_execution_result=True)
 
+        assert execution_result.extensions is not None
         assert execution_result.extensions["key1"] == "val1"
 
 
@@ -1853,7 +1854,7 @@ async def test_aiohttp_deprecation_warning_using_document_node_execute(aiohttp_s
             DeprecationWarning,
             match="Using a DocumentNode is deprecated",
         ):
-            result = await session.execute(query.document)
+            result = await session.execute(query.document)  # type: ignore
 
         continents = result["continents"]
 

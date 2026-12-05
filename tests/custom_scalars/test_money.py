@@ -624,9 +624,10 @@ async def test_custom_scalar_serialize_variables_schema_from_introspection(
 
         money_scalar = schema.type_map["Money"]
 
-        money_scalar.serialize = MoneyScalar.serialize
-        money_scalar.parse_value = MoneyScalar.parse_value
-        money_scalar.parse_literal = MoneyScalar.parse_literal
+        assert isinstance(money_scalar, GraphQLScalarType)
+        money_scalar.serialize = MoneyScalar.serialize  # type: ignore
+        money_scalar.parse_value = MoneyScalar.parse_value  # type: ignore
+        money_scalar.parse_literal = MoneyScalar.parse_literal  # type: ignore
 
         query = gql("query myquery($money: Money) {toEuros(money: $money)}")
 
@@ -648,6 +649,7 @@ async def test_update_schema_scalars(aiohttp_server):
         # Update the schema MoneyScalar default implementation from
         # introspection with our provided conversion methods
         # update_schema_scalars(session.client.schema, [MoneyScalar])
+        assert session.client.schema is not None
         update_schema_scalar(session.client.schema, "Money", MoneyScalar)
 
         query = gql("query myquery($money: Money) {toEuros(money: $money)}")

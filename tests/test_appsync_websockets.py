@@ -699,6 +699,7 @@ async def test_appsync_subscription_variable_values_and_operation_name(server):
         ):
 
             result = execution_result.data
+            assert result is not None
             message = result["onCreateMessage"]["message"]
             print(f"Message received: '{message}'")
 
@@ -706,6 +707,7 @@ async def test_appsync_subscription_variable_values_and_operation_name(server):
 
             print(f"extensions received: {execution_result.extensions}")
 
+            assert execution_result.extensions is not None
             assert execution_result.extensions["operation_name"] == "onCreateMessage"
             variables = execution_result.extensions["variables"]
             assert variables["key1"] == "val1"

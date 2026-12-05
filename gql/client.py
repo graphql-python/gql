@@ -737,9 +737,8 @@ class Client:
                 generator_task = asyncio.ensure_future(
                     async_generator.__anext__(), loop=loop
                 )
-                result: Union[Dict[str, Any], ExecutionResult] = (
-                    loop.run_until_complete(generator_task)
-                )
+                result = loop.run_until_complete(generator_task)
+                assert isinstance(result, (dict, ExecutionResult))
                 yield result
 
         except StopAsyncIteration:
