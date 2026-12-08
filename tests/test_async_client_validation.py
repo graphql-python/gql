@@ -1,13 +1,36 @@
 import asyncio
 import json
+from unittest.mock import create_autospec
 
 import graphql
 import pytest
 
 from gql import Client, gql
+from gql.transport import AsyncTransport
 
 from .conftest import MS, WebSocketServerHelper
 from .starwars.schema import StarWarsIntrospection, StarWarsSchema, StarWarsTypeDef
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_session_rejects_missing_variable_before_sending():
+    transport = create_autospec(AsyncTransport, instance=True)
+    transport.execute.return_value = graphql.ExecutionResult(data={"row": 0})
+    client = Client(schema="type Query { row(skip: Int!): Int }", transport=transport)
+    session = await client.connect_async(reconnecting=True, retry_connect=False)
+    try:
+        client.check_required_variables = True
+        request = gql("query Rows($skip: Int!) { row(skip: $skip) }")
+        with pytest.raises(graphql.GraphQLError, match=r"Variable '\$skip'"):
+            await session.execute(request)
+        transport.execute.assert_not_awaited()
+
+        request.variable_values = {"skip": 0}
+        assert await session.execute(request) == {"row": 0}
+        transport.execute.assert_awaited_once_with(request)
+    finally:
+        await client.close_async()
+
 
 starwars_expected_one = {
     "stars": 3,
