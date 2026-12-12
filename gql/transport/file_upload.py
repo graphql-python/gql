@@ -1,7 +1,8 @@
 import io
 import os
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Type
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Type
 
 
 class FileVar:
@@ -66,8 +67,14 @@ def open_files(
     transport_supports_streaming: bool = False,
 ) -> None:
 
-    for filevar in filevars:
-        filevar.open_file(transport_supports_streaming=transport_supports_streaming)
+    opened: List[FileVar] = []
+    try:
+        for filevar in filevars:
+            filevar.open_file(transport_supports_streaming=transport_supports_streaming)
+            opened.append(filevar)
+    except Exception:
+        close_files(opened)
+        raise
 
 
 def close_files(filevars: List[FileVar]) -> None:
@@ -75,12 +82,36 @@ def close_files(filevars: List[FileVar]) -> None:
         filevar.close_file()
 
 
+FileUpload = Tuple[Dict, Dict[str, FileVar]]
+
+
+@contextmanager
+def prepare_file_upload(
+    variables: Optional[Dict],
+    file_classes: Tuple[Type[Any], ...],
+    *,
+    enabled: bool,
+    transport_supports_streaming: bool = False,
+) -> Iterator[Optional[FileUpload]]:
+    """Keep files open for one request, including multipart preparation."""
+    if not enabled:
+        yield None
+        return
+
+    assert variables is not None
+    nulled_variables, files = extract_files(variables, file_classes)
+    filevars = list(files.values())
+    open_files(filevars, transport_supports_streaming)
+    try:
+        yield nulled_variables, files
+    finally:
+        close_files(filevars)
+
+
 FILE_UPLOAD_DOCS = "https://gql.readthedocs.io/en/latest/usage/file_upload.html"
 
 
-def extract_files(
-    variables: Dict, file_classes: Tuple[Type[Any], ...]
-) -> Tuple[Dict, Dict[str, FileVar]]:
+def extract_files(variables: Dict, file_classes: Tuple[Type[Any], ...]) -> FileUpload:
     files: Dict[str, FileVar] = {}
 
     def recurse_extract(path, obj):

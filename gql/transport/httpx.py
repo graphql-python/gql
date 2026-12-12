@@ -31,7 +31,7 @@ from .exceptions import (
     TransportProtocolError,
     TransportServerError,
 )
-from .file_upload import close_files, extract_files, open_files
+from .file_upload import FileUpload, prepare_file_upload
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ class _HTTPXTransport:
         request: Union[GraphQLRequest, List[GraphQLRequest]],
         *,
         extra_args: Optional[Dict[str, Any]] = None,
-        upload_files: bool = False,
+        upload: Optional[FileUpload] = None,
     ) -> Dict[str, Any]:
 
         payload: Union[Dict, List]
@@ -76,10 +76,9 @@ class _HTTPXTransport:
         else:
             payload = [req.payload for req in request]
 
-        if upload_files:
+        if upload is not None:
             assert isinstance(payload, Dict)
-            assert isinstance(request, GraphQLRequest)
-            post_args = self._prepare_file_uploads(request, payload)
+            post_args = self._prepare_file_uploads(upload, payload)
         else:
             post_args = {"json": payload}
 
@@ -95,28 +94,10 @@ class _HTTPXTransport:
 
     def _prepare_file_uploads(
         self,
-        request: GraphQLRequest,
+        upload: FileUpload,
         payload: Dict[str, Any],
     ) -> Dict[str, Any]:
-
-        variable_values = request.variable_values
-
-        # If the upload_files flag is set, then we need variable_values
-        assert variable_values is not None
-
-        # If we upload files, we will extract the files present in the
-        # variable_values dict and replace them by null values
-        nulled_variable_values, files = extract_files(
-            variables=variable_values,
-            file_classes=self.file_classes,
-        )
-
-        # Opening the files using the FileVar parameters
-        open_files(list(files.values()))
-        self.files = files
-
-        # Save the nulled variable values in the payload
-        payload["variables"] = nulled_variable_values
+        payload["variables"], files = upload
 
         # Prepare to send multipart-encoded data
         data: Dict[str, Any] = {}
@@ -259,19 +240,19 @@ class HTTPXTransport(Transport, _HTTPXTransport):
         if not self.client:
             raise TransportClosed("Transport is not connected")
 
-        post_args = self._prepare_request(
-            request,
-            extra_args=extra_args,
-            upload_files=upload_files,
-        )
+        with prepare_file_upload(
+            request.variable_values, self.file_classes, enabled=upload_files
+        ) as upload:
+            post_args = self._prepare_request(
+                request,
+                extra_args=extra_args,
+                upload=upload,
+            )
 
-        try:
-            response = self.client.post(self.url, **post_args)
-        except Exception as e:
-            raise TransportConnectionFailed(str(e)) from e
-        finally:
-            if upload_files:
-                close_files(list(self.files.values()))
+            try:
+                response = self.client.post(self.url, **post_args)
+            except Exception as e:
+                raise TransportConnectionFailed(str(e)) from e
 
         return self._prepare_result(response)
 
@@ -356,19 +337,19 @@ class HTTPXAsyncTransport(AsyncTransport, _HTTPXTransport):
         if not self.client:
             raise TransportClosed("Transport is not connected")
 
-        post_args = self._prepare_request(
-            request,
-            extra_args=extra_args,
-            upload_files=upload_files,
-        )
+        with prepare_file_upload(
+            request.variable_values, self.file_classes, enabled=upload_files
+        ) as upload:
+            post_args = self._prepare_request(
+                request,
+                extra_args=extra_args,
+                upload=upload,
+            )
 
-        try:
-            response = await self.client.post(self.url, **post_args)
-        except Exception as e:
-            raise TransportConnectionFailed(str(e)) from e
-        finally:
-            if upload_files:
-                close_files(list(self.files.values()))
+            try:
+                response = await self.client.post(self.url, **post_args)
+            except Exception as e:
+                raise TransportConnectionFailed(str(e)) from e
 
         return self._prepare_result(response)
 

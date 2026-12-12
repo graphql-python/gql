@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 from typing import Any, Dict, Mapping
@@ -638,6 +639,72 @@ file_1_content = """
 This is a test file
 This file will be sent in the GraphQL mutation
 """
+
+
+@pytest.mark.asyncio
+async def test_concurrent_uploads_close_only_their_own_files(tmp_path):
+    from gql.transport.httpx import HTTPXAsyncTransport, httpx
+
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    finish_second = asyncio.Event()
+
+    async def handle(request):
+        if request.headers["upload"] == "first":
+            first_started.set()
+            await second_started.wait()
+        else:
+            second_started.set()
+            await finish_second.wait()
+        return httpx.Response(200, json={"data": {"success": True}})
+
+    transport = HTTPXAsyncTransport(
+        url="https://example.com", transport=httpx.MockTransport(handle)
+    )
+    path = tmp_path / "upload.txt"
+    path.write_text("example")
+    first, second = FileVar(str(path)), FileVar(str(path))
+
+    async with Client(transport=transport) as session:
+
+        async def upload(file, name):
+            query = gql(file_upload_mutation_1)
+            query.variable_values = {"file": file, "other_var": 42}
+            await session.execute(
+                query, upload_files=True, extra_args={"headers": {"upload": name}}
+            )
+
+        first_task = asyncio.create_task(upload(first, "first"))
+        await asyncio.wait_for(first_started.wait(), timeout=5)
+        second_task = asyncio.create_task(upload(second, "second"))
+        try:
+            await asyncio.wait_for(first_task, timeout=5)
+            assert not second.f.closed
+            assert first.f.closed
+        finally:
+            finish_second.set()
+            await second_task
+    assert second.f.closed
+
+
+@pytest.mark.asyncio
+async def test_failed_upload_preparation_closes_opened_files(tmp_path):
+    from gql.transport.httpx import HTTPXAsyncTransport
+
+    path = tmp_path / "first.txt"
+    path.write_text("example")
+    first = FileVar(str(path))
+    query = gql(file_upload_mutation_1)
+    stream = io.BytesIO(b"owned by the caller")
+    query.variable_values = {
+        "file": [first, FileVar(stream), FileVar(str(tmp_path / "missing"))]
+    }
+    transport = HTTPXAsyncTransport(url="https://example.com")
+    async with Client(transport=transport) as session:
+        with pytest.raises(FileNotFoundError):
+            await session.execute(query, upload_files=True)
+    assert first.f.closed
+    assert not stream.closed
 
 
 @pytest.mark.aiohttp
