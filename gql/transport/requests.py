@@ -280,7 +280,7 @@ class RequestsHTTPTransport(Transport):
             except Exception as e:
                 raise TransportConnectionFailed(str(e)) from e
 
-        return self._prepare_result(response)
+            return self._prepare_result(response)
 
     @staticmethod
     def _raise_transport_server_error_if_status_more_than_400(

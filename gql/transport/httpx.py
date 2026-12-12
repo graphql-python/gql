@@ -254,7 +254,7 @@ class HTTPXTransport(Transport, _HTTPXTransport):
             except Exception as e:
                 raise TransportConnectionFailed(str(e)) from e
 
-        return self._prepare_result(response)
+            return self._prepare_result(response)
 
     def execute_batch(
         self,
@@ -351,7 +351,7 @@ class HTTPXAsyncTransport(AsyncTransport, _HTTPXTransport):
             except Exception as e:
                 raise TransportConnectionFailed(str(e)) from e
 
-        return self._prepare_result(response)
+            return self._prepare_result(response)
 
     async def execute_batch(
         self,
