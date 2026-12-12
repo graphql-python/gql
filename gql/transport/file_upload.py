@@ -1,7 +1,7 @@
 import io
 import os
 import warnings
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Type
 
 
@@ -72,14 +72,24 @@ def open_files(
         for filevar in filevars:
             filevar.open_file(transport_supports_streaming=transport_supports_streaming)
             opened.append(filevar)
-    except Exception:
-        close_files(opened)
+    except BaseException as error:
+        close_files(opened, error=error)
         raise
 
 
-def close_files(filevars: List[FileVar]) -> None:
-    for filevar in filevars:
-        filevar.close_file()
+def close_files(
+    filevars: List[FileVar], *, error: Optional[BaseException] = None
+) -> None:
+    # Attempt every close, even if a previous file could not be closed.
+    try:
+        with ExitStack() as stack:
+            for filevar in filevars:
+                stack.callback(filevar.close_file)
+    except Exception:
+        if error is not None:
+            # Preserve any original transport exception chained as the cause.
+            raise error
+        raise
 
 
 FileUpload = Tuple[Dict, Dict[str, FileVar]]
@@ -104,7 +114,10 @@ def prepare_file_upload(
     open_files(filevars, transport_supports_streaming)
     try:
         yield nulled_variables, files
-    finally:
+    except BaseException as error:
+        close_files(filevars, error=error)
+        raise
+    else:
         close_files(filevars)
 
 
