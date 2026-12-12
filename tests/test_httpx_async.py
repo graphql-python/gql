@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 from typing import Any, Dict, Mapping
@@ -638,6 +639,131 @@ file_1_content = """
 This is a test file
 This file will be sent in the GraphQL mutation
 """
+
+
+@pytest.mark.asyncio
+async def test_concurrent_uploads_close_only_their_own_files(tmp_path):
+    from gql.transport.httpx import HTTPXAsyncTransport, httpx
+
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    finish_second = asyncio.Event()
+
+    async def handle(request):
+        if request.headers["upload"] == "first":
+            first_started.set()
+            await second_started.wait()
+        else:
+            second_started.set()
+            await finish_second.wait()
+        return httpx.Response(200, json={"data": {"success": True}})
+
+    transport = HTTPXAsyncTransport(
+        url="https://example.com", transport=httpx.MockTransport(handle)
+    )
+    path = tmp_path / "upload.txt"
+    path.write_text("example")
+    first, second = FileVar(str(path)), FileVar(str(path))
+
+    async with Client(transport=transport) as session:
+
+        async def upload(file, name):
+            query = gql(file_upload_mutation_1)
+            query.variable_values = {"file": file, "other_var": 42}
+            await session.execute(
+                query, upload_files=True, extra_args={"headers": {"upload": name}}
+            )
+
+        first_task = asyncio.create_task(upload(first, "first"))
+        await asyncio.wait_for(first_started.wait(), timeout=5)
+        second_task = asyncio.create_task(upload(second, "second"))
+        try:
+            await asyncio.wait_for(first_task, timeout=5)
+            assert not second.f.closed
+            assert first.f.closed
+        finally:
+            finish_second.set()
+            await second_task
+    assert second.f.closed
+
+
+@pytest.mark.asyncio
+async def test_failed_upload_preparation_closes_opened_files(tmp_path):
+    from gql.transport.httpx import HTTPXAsyncTransport
+
+    path = tmp_path / "first.txt"
+    path.write_text("example")
+    first = FileVar(str(path))
+    query = gql(file_upload_mutation_1)
+    stream = io.BytesIO(b"owned by the caller")
+    query.variable_values = {
+        "file": [first, FileVar(stream), FileVar(str(tmp_path / "missing"))]
+    }
+    transport = HTTPXAsyncTransport(url="https://example.com")
+    async with Client(transport=transport) as session:
+        with pytest.raises(FileNotFoundError):
+            await session.execute(query, upload_files=True)
+    assert first.f.closed
+    assert not stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage, expected",
+    [
+        ("open", FileNotFoundError),
+        ("cancel", asyncio.CancelledError),
+        ("cancel_and_close", asyncio.CancelledError),
+        ("network", TransportConnectionFailed),
+        ("complete", OSError),
+    ],
+)
+async def test_interrupted_upload_closes_every_file(tmp_path, stage, expected):
+    from gql.transport.httpx import HTTPXAsyncTransport, httpx
+
+    close_error = OSError("close failed")
+    network_error = OSError("connection lost")
+
+    class BrokenClose(FileVar):
+        def close_file(self):
+            super().close_file()
+            raise close_error
+
+    async def handle(request):
+        if stage in ("cancel", "cancel_and_close"):
+            raise asyncio.CancelledError("cancel upload")
+        if stage == "network":
+            raise network_error
+        return httpx.Response(200, json={"data": {"success": True}})
+
+    path = tmp_path / "upload.txt"
+    path.write_text("example")
+    middle = FileVar if stage == "cancel" else BrokenClose
+    files = [FileVar(str(path)), middle(str(path)), FileVar(str(path))]
+    if stage == "open":
+        files.append(FileVar(str(tmp_path / "missing")))
+    query = gql(file_upload_mutation_1)
+    query.variable_values = {"file": files}
+    transport = HTTPXAsyncTransport(
+        url="https://example.com", transport=httpx.MockTransport(handle)
+    )
+    async with Client(transport=transport) as session:
+        with pytest.raises(expected) as raised:
+            await session.execute(query, upload_files=True)
+
+    assert all(file.f.closed for file in files[:3])
+    error = raised.value
+    if stage == "complete":
+        assert error is close_error
+    else:
+        if stage != "cancel":
+            assert error.__context__ is close_error
+        if isinstance(error, FileNotFoundError):
+            assert error.filename == str(tmp_path / "missing")
+        elif stage in ("cancel", "cancel_and_close"):
+            assert error.args == ("cancel upload",)
+        else:
+            assert error.__cause__ is network_error
 
 
 @pytest.mark.aiohttp
