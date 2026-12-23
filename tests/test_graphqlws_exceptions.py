@@ -2,6 +2,7 @@ import asyncio
 from typing import List
 
 import pytest
+from tenacity import retry, stop_after_attempt
 
 from gql import Client, gql
 from gql.transport.exceptions import (
@@ -279,3 +280,51 @@ async def test_graphqlws_server_closing_after_ack(client_and_graphqlws_server):
     assert (
         exc2_cause_str == "ConnectionClosedOK:received 1000 (OK); then sent 1000 (OK)"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_init", ["close", "error"])
+async def test_graphqlws_reconnecting_after_failed_init(first_init):
+    """If the init fails, a reconnecting session should connect again"""
+
+    import websockets
+
+    from gql.transport.websockets import WebsocketsTransport
+
+    connections = 0
+
+    async def handler(ws):
+        nonlocal connections
+        connections += 1
+
+        if connections == 1:
+            await ws.recv()
+            if first_init == "close":
+                await ws.close(code=4500, reason="Not ready")
+            else:
+                await ws.send('{"type":"error","id":"1","payload":[{"message":"x"}]}')
+                await ws.wait_closed()
+            return
+
+        await WebSocketServerHelper.send_connection_ack(ws)
+        await ws.wait_closed()
+
+    async with websockets.serve(
+        handler,
+        "127.0.0.1",
+        0,
+        subprotocols=[websockets.Subprotocol("graphql-transport-ws")],
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = Client(transport=WebsocketsTransport(url=f"ws://127.0.0.1:{port}"))
+
+        await asyncio.wait_for(
+            client.connect_async(
+                reconnecting=True,
+                retry_connect=retry(stop=stop_after_attempt(2)),
+            ),
+            timeout=5,
+        )
+        await client.close_async()
+
+    assert connections == 2
