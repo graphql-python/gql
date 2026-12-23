@@ -313,8 +313,8 @@ class WebsocketsProtocolTransportBase(SubscriptionTransportBase):
 
                     elif answer_type == "error":
 
-                        if not isinstance(payload, list):
-                            raise ValueError("payload is not a list")
+                        if not isinstance(payload, list) or len(payload) == 0:
+                            raise ValueError("payload is not a non-empty list")
 
                         raise TransportQueryError(
                             str(payload[0]), query_id=answer_id, errors=payload
@@ -412,6 +412,9 @@ class WebsocketsProtocolTransportBase(SubscriptionTransportBase):
         """
         try:
             json_answer = json.loads(answer)
+
+            if not isinstance(json_answer, dict):
+                raise ValueError("answer is not a dict")
         except ValueError:
             raise TransportProtocolError(
                 f"Server did not return a GraphQL result: {answer}"

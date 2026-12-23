@@ -411,3 +411,51 @@ async def test_websocket_using_cli_invalid_query(server, monkeypatch, capsys):
     expected_error = 'Cannot query field "bloh" on type "Continent"'
 
     assert expected_error in captured_err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "subprotocol, message",
+    [
+        ("graphql-transport-ws", "[]"),
+        ("graphql-transport-ws", "null"),
+        ("graphql-transport-ws", '{"type":"error","id":"1","payload":[]}'),
+        ("graphql-transport-ws", "[" * 100000),
+        ("graphql-ws", "[]"),
+    ],
+)
+async def test_websocket_invalid_message_does_not_hang(subprotocol, message):
+    """An invalid message should raise an error instead of waiting forever"""
+
+    import websockets
+
+    from gql.transport.websockets import WebsocketsTransport
+
+    async def handler(ws):
+        await WebSocketServerHelper.send_connection_ack(ws)
+        await ws.recv()
+        await ws.send(message)
+        await ws.wait_closed()
+
+    async with websockets.serve(
+        handler, "127.0.0.1", 0, subprotocols=[websockets.Subprotocol(subprotocol)]
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        transport = WebsocketsTransport(url=f"ws://127.0.0.1:{port}")
+
+        async with Client(transport=transport, execute_timeout=2) as session:
+            with pytest.raises(TransportProtocolError):
+                await session.execute(gql("query { hello }"))
+
+
+def test_appsync_answer_is_not_a_dict():
+    from gql.transport.appsync_auth import AppSyncApiKeyAuthentication
+    from gql.transport.appsync_websockets import AppSyncWebsocketsTransport
+
+    transport = AppSyncWebsocketsTransport(
+        url="https://example.org/graphql",
+        auth=AppSyncApiKeyAuthentication(host="example.org", api_key="key"),
+    )
+
+    with pytest.raises(TransportProtocolError):
+        transport._parse_answer("[]")
