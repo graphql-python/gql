@@ -353,6 +353,11 @@ class ParseResultVisitor(Visitor):
         self, node: FragmentSpreadNode, *_args: Any
     ) -> Dict[str, Any]:
 
+        if self.current_result is None:
+            # The parent object is null -> no fields in this fragment.
+            # Note: returning None would keep the FragmentSpreadNode in the result
+            return {}
+
         fragment_name = node.name.value
 
         log.debug(f"Start recursive fragment visit {fragment_name}")
