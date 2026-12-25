@@ -1,14 +1,17 @@
+import asyncio
 import os
 from contextlib import suppress
-from typing import Any
+from typing import Any, AsyncGenerator
 from unittest import mock
 
 import pytest
 from graphql import ExecutionResult, GraphQLError, build_ast_schema, build_schema, parse
+from tenacity import RetryError, retry, stop_after_attempt
 
 from gql import Client, GraphQLRequest, gql
-from gql.transport import Transport
-from gql.transport.exceptions import TransportQueryError
+from gql.client import ReconnectingAsyncClientSession
+from gql.transport import AsyncTransport, Transport
+from gql.transport.exceptions import TransportClosed, TransportQueryError
 
 with suppress(ModuleNotFoundError):
     from urllib3.exceptions import NewConnectionError
@@ -417,6 +420,381 @@ async def test_async_transport_close_on_schema_retrieval_failure():
     assert isinstance(client.transport, AIOHTTPTransport)
     assert client.transport.session is None
 
-    import asyncio
-
     await asyncio.sleep(1)
+
+
+class _DummyAsyncTransport(AsyncTransport):
+    def __init__(self) -> None:
+        self.connect_calls = 0
+        self.close_calls = 0
+        self.events: list[str] = []
+
+    async def connect(self) -> None:
+        self.connect_calls += 1
+        self.events.append("connect")
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self.events.append("close")
+
+    async def execute(
+        self,
+        request: GraphQLRequest,
+        *args: Any,
+        **kwargs: Any,
+    ) -> ExecutionResult:
+        return ExecutionResult(data={})
+
+    async def subscribe(
+        self,
+        request: GraphQLRequest,
+        *args: Any,
+        **kwargs: Any,
+    ) -> AsyncGenerator[ExecutionResult, None]:
+        if False:  # pragma: no cover
+            yield ExecutionResult(data={})
+
+
+@pytest.mark.websockets
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_websockets():
+    """Closing a reconnecting client while connecting unblocks connect_async."""
+    import socket
+
+    from gql.transport.websockets import WebsocketsTransport
+
+    # Reserve and immediately close a localhost port so connection is refused cleanly
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        unused_port = sock.getsockname()[1]
+
+    attempted = asyncio.Event()
+    transport = WebsocketsTransport(url=f"ws://127.0.0.1:{unused_port}/graphql")
+    orig_connect = transport.connect
+
+    async def tracked_connect() -> None:
+        attempted.set()
+        await orig_connect()
+
+    transport.connect = tracked_connect  # type: ignore[method-assign]
+    client = Client(transport=transport)
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+
+    await asyncio.wait_for(attempted.wait(), timeout=2)
+    await client.close_async()
+
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert not client.session._connected_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_awaits_task_before_close():
+    """close_async() stops and awaits the connect task before closing the transport."""
+    entered_connect = asyncio.Event()
+    execute_calls = 0
+
+    class HangingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                self.events.append("connect_cancelled")
+                raise
+
+        async def execute(
+            self,
+            request: GraphQLRequest,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExecutionResult:
+            nonlocal execute_calls
+            execute_calls += 1
+            return ExecutionResult(data={})
+
+    transport = HangingConnectTransport()
+    client = Client(
+        transport=transport,
+        fetch_schema_from_transport=True,
+        batch_interval=0.01,
+    )
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    await client.close_async()
+
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert transport.events == ["connect_cancelled", "close"]
+    assert execute_calls == 0
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert not client.session._connected_event.is_set()
+    assert client.session._batch_task.done()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_same_tick_after_connect_succeeds():
+    """If close_async() runs before connect_async() resumes, raise TransportClosed."""
+    connected = asyncio.Event()
+
+    class SignalingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            connected.set()
+
+    transport = SignalingConnectTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await connected.wait()
+
+    # Preconditions: _connection_loop has already connected and set _connected_event,
+    # while connecting has not yet resumed from asyncio.wait().
+    assert transport.connect_calls == 1
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connected_event.is_set()
+    assert not connecting.done()
+
+    await client.close_async()
+
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert client.session._connect_task is None
+    assert transport.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_stop_connecting_task_propagates_caller_cancel():
+    """Cancelling a task waiting in stop_connecting_task() must not swallow cancel."""
+    entered_connect = asyncio.Event()
+    in_cleanup = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    class SlowCleanupTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                in_cleanup.set()
+                await release_cleanup.wait()
+                raise
+
+    transport = SlowCleanupTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    closing = asyncio.create_task(client.close_async())
+    await asyncio.wait_for(in_cleanup.wait(), timeout=2)
+
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(closing, timeout=2)
+
+    # Let the cancelled connect task finish cleanup; connecting must raise
+    # TransportClosed rather than hang.
+    release_cleanup.set()
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry_connect,expected_exc",
+    [
+        (False, ConnectionRefusedError),
+        (retry(stop=stop_after_attempt(2)), RetryError),
+    ],
+)
+async def test_reconnecting_connect_failure_propagates(retry_connect, expected_exc):
+    """If retry_connect stops retrying, connect_async propagates the error."""
+
+    class FailingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            raise ConnectionRefusedError("backend unreachable")
+
+    transport = FailingConnectTransport()
+    client = Client(transport=transport, batch_interval=0.01)
+
+    with pytest.raises(expected_exc):
+        await asyncio.wait_for(
+            client.connect_async(reconnecting=True, retry_connect=retry_connect),
+            timeout=2,
+        )
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert client.session._batch_task.done()
+    assert transport.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_connect_cancelled_cleans_up():
+    """Cancelling connect_async(reconnecting=True) cleans up task and transport."""
+    entered_connect = asyncio.Event()
+
+    class BlockingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                self.events.append("connect_cancelled")
+                raise
+
+    transport = BlockingConnectTransport()
+    client = Client(transport=transport, batch_interval=0.01)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    connecting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert transport.events == ["connect_cancelled", "close"]
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert client.session._batch_task.done()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_connect_cancelled_with_batch_task_cancelled():
+    """connect_async must not hang if the batch task is cancelled at the same time,
+    as when asyncio.run or a TaskGroup cancels all the remaining tasks."""
+    entered_connect = asyncio.Event()
+
+    class BlockingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            entered_connect.set()
+            await asyncio.Future()
+
+    client = Client(transport=BlockingConnectTransport(), batch_interval=0.01)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    batch_task = client.session._batch_task
+    connecting.cancel()
+    batch_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert batch_task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_lost_cancellation():
+    """close_async() must not hang if the transport connect loses the cancellation,
+    as asyncio.wait_for can do on Python < 3.12 if the connection fails at the
+    same time. The default retry_connect would otherwise retry forever."""
+    entered_connect = asyncio.Event()
+
+    class LosingCancelTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise ConnectionRefusedError("connection failed")
+
+    transport = LosingCancelTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    closing = asyncio.create_task(client.close_async())
+    done, _ = await asyncio.wait({closing, connecting}, timeout=2)
+    assert done == {closing, connecting}, "close_async or connect_async is hanging"
+
+    closing.result()
+    with pytest.raises(TransportClosed):
+        connecting.result()
+    assert transport.connect_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_after_background_reconnect_failure():
+    """close_async() succeeds cleanly even if a background reconnect task failed."""
+
+    class FailSecondConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            if self.connect_calls >= 2:
+                raise ConnectionRefusedError("reconnect failed")
+
+    transport = FailSecondConnectTransport()
+    client = Client(transport=transport)
+
+    session = await asyncio.wait_for(
+        client.connect_async(reconnecting=True, retry_connect=False),
+        timeout=2,
+    )
+    assert isinstance(session, ReconnectingAsyncClientSession)
+    connect_task = session._connect_task
+    assert connect_task is not None
+
+    # Trigger background reconnect, which fails with ConnectionRefusedError
+    session._reconnect_request_event.set()
+    while not connect_task.done():
+        await asyncio.sleep(0)
+
+    await client.close_async()
+    assert session._connect_task is None
+    assert transport.close_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_immediate_connect_and_restart_no_crosstalk():
+    """Synchronous-completing connect() wakes without deadlock and survives restart."""
+    transport = _DummyAsyncTransport()
+    client = Client(transport=transport)
+
+    session = await asyncio.wait_for(
+        client.connect_async(reconnecting=True),
+        timeout=2,
+    )
+    assert isinstance(session, ReconnectingAsyncClientSession)
+    assert transport.connect_calls == 1
+
+    # Stop and restart immediately on the same session: the previous generation's
+    # connected event must not prematurely wake the new generation.
+    await session.stop_connecting_task()
+    gate = asyncio.Event()
+
+    async def gated_connect() -> None:
+        transport.connect_calls += 1
+        await gate.wait()
+
+    session._connect_with_retries = gated_connect  # type: ignore[method-assign]
+    restarting = asyncio.create_task(session.start_connecting_task())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not restarting.done()
+
+    gate.set()
+    await asyncio.wait_for(restarting, timeout=2)
+    assert transport.connect_calls == 2
+
+    await client.close_async()

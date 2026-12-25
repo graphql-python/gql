@@ -1640,7 +1640,7 @@ async def test_aiohttp_reconnecting_session_retries(aiohttp_server, retries):
     assert isinstance(session, ReconnectingAsyncClientSession)
 
     assert session._execute_with_retries == session._execute_once
-    assert session._connect_with_retries == session.transport.connect
+    assert session._connect_with_retries == session._connect_once
 
     await client.close_async()
 
