@@ -119,7 +119,8 @@ def prepare_file_upload(
 
     assert variables is not None
     nulled_variables, files = extract_files(variables, file_classes)
-    filevars = list(files.values())
+    # The same file can be used multiple times in the variables
+    filevars = list(dict.fromkeys(files.values()))
     open_files(filevars, transport_supports_streaming)
     try:
         yield nulled_variables, files
@@ -128,6 +129,26 @@ def prepare_file_upload(
         raise
     else:
         close_files(filevars)
+
+
+def get_file_map(
+    files: Dict[str, FileVar],
+) -> Tuple[Dict[str, List[str]], Dict[str, FileVar]]:
+    """Return the file map and the files to send for a multipart request,
+    with the same keys in both.
+
+    For :code:`{"variables.a": file1, "variables.b": file2, "variables.c": file1}`,
+    the file map is :code:`{"0": ["variables.a", "variables.c"], "1": ["variables.b"]}`
+    and the files are :code:`{"0": file1, "1": file2}`.
+    """
+    keys: Dict[FileVar, str] = {}
+    file_map: Dict[str, List[str]] = {}
+
+    for path, file_var in files.items():
+        key = keys.setdefault(file_var, str(len(keys)))
+        file_map.setdefault(key, []).append(path)
+
+    return file_map, {key: file_var for file_var, key in keys.items()}
 
 
 FILE_UPLOAD_DOCS = "https://gql.readthedocs.io/en/latest/usage/file_upload.html"

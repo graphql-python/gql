@@ -34,7 +34,7 @@ from .exceptions import (
     TransportProtocolError,
     TransportServerError,
 )
-from .file_upload import FileUpload, FileVar, prepare_file_upload
+from .file_upload import FileUpload, FileVar, get_file_map, prepare_file_upload
 
 log = logging.getLogger(__name__)
 
@@ -208,15 +208,9 @@ class RequestsHTTPTransport(Transport):
         operations_str = self.json_serialize(payload)
         log.debug("operations %s", operations_str)
 
-        # Generate the file map
-        # path is nested in a list because the spec allows multiple pointers
-        # to the same file. But we don't support that.
-        # Will generate something like {"0": ["variables.file"]}
-        file_map = {str(i): [path] for i, path in enumerate(files)}
-
-        # Enumerate the file streams
-        # Will generate something like {'0': FileVar object}
-        file_vars = {str(i): files[path] for i, path in enumerate(files)}
+        # Generate the file map, something like {"0": ["variables.file"]}
+        # and the files to send, something like {"0": FileVar object}
+        file_map, file_vars = get_file_map(files)
 
         # Add the file map field
         file_map_str = self.json_serialize(file_map)
