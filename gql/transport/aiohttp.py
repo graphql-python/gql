@@ -26,6 +26,7 @@ from graphql import ExecutionResult
 from multidict import CIMultiDictProxy
 
 from ..graphql_request import GraphQLRequest
+from ..utils import wait_for
 from .appsync_auth import AppSyncAuthentication
 from .async_transport import AsyncTransport
 from .common.aiohttp_closed_event import create_aiohttp_closed_event
@@ -162,7 +163,7 @@ class AIOHTTPTransport(AsyncTransport):
                 closed_event = create_aiohttp_closed_event(self.session)
                 await self.session.close()
                 try:
-                    await asyncio.wait_for(closed_event.wait(), self.ssl_close_timeout)
+                    await wait_for(closed_event.wait(), self.ssl_close_timeout)
                 except asyncio.TimeoutError:
                     pass
 
