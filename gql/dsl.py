@@ -12,6 +12,7 @@ from typing import (
     Any,
     Dict,
     Iterable,
+    List,
     Literal,
     Mapping,
     Optional,
@@ -50,6 +51,7 @@ from graphql import (
     GraphQLScalarType,
     GraphQLSchema,
     GraphQLString,
+    GraphQLUnionType,
     InlineFragmentNode,
     IntValueNode,
     ListTypeNode,
@@ -76,6 +78,7 @@ from graphql import (
     is_leaf_type,
     is_list_type,
     is_non_null_type,
+    is_required_argument,
     is_required_input_field,
     is_wrapping_type,
     print_ast,
@@ -1232,6 +1235,56 @@ class DSLField(DSLSelectableWithAlias, DSLFieldSelector):
 
         return self
 
+    def select_all(
+        self,
+        level: int = 1,
+        *,
+        include_deprecated: bool = False,
+        include_typename: bool = False,
+    ) -> Self:
+        """Select all the possible children fields of this field,
+        up to the provided nesting level.
+
+        With :code:`level=1`, only the leaf fields (scalars and enums) are selected.
+        With :code:`level=2`, the object fields are also selected,
+        with their own leaf fields, and so on.
+
+        - Fields with required arguments are not selected,
+          as no argument is provided.
+        - Object fields without any selectable children field
+          at the last level are not selected.
+        - For union types, an inline fragment is selected for each possible type.
+        - For interface types, only the fields of the interface are selected.
+
+        .. warning::
+            The size of the query, and of the result, can grow very fast
+            with the nesting level.
+
+        :param level: number of nested levels of fields to select (Default: 1)
+        :param include_deprecated: also select the deprecated fields
+            (Default: False)
+        :param include_typename: also select the :code:`__typename` meta-field
+            in each selection (Default: False)
+        :raises ValueError: if the level is lower than 1
+        :raises graphql.error.GraphQLError: if this field has no children fields,
+            or if no field can be selected
+        """
+        field_type = get_named_type(self.field.type)
+
+        if not isinstance(
+            field_type, (GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType)
+        ):
+            raise GraphQLError(f"{self!r} has no children fields to select.")
+
+        return self.select(
+            *_select_all_fields(
+                field_type,
+                level,
+                include_deprecated=include_deprecated,
+                include_typename=include_typename,
+            )
+        )
+
     def directives(self, *directives: DSLDirective) -> Self:
         """Add directives to this field."""
         super().directives(*directives)
@@ -1338,14 +1391,51 @@ class DSLInlineFragment(DSLSelectable, DSLFragmentSelector):
 
     def on(self, type_condition: DSLType) -> Self:
         """Provides the GraphQL type of this inline fragment."""
+        return self._on_type(type_condition._type)
 
-        self._type = type_condition._type
+    def _on_type(self, type_: Union[GraphQLObjectType, GraphQLInterfaceType]) -> Self:
+        self._type = type_
         self.ast_field = InlineFragmentNode(
             selection_set=self.ast_field.selection_set,
             type_condition=NamedTypeNode(name=NameNode(value=self._type.name)),
             directives=self.ast_field.directives,
         )
         return self
+
+    def select_all(
+        self,
+        level: int = 1,
+        *,
+        include_deprecated: bool = False,
+        include_typename: bool = False,
+    ) -> Self:
+        """Select all the possible fields of the type of this inline fragment,
+        up to the provided nesting level.
+
+        See :meth:`DSLField.select_all <gql.dsl.DSLField.select_all>`.
+
+        :param level: number of nested levels of fields to select (Default: 1)
+        :param include_deprecated: also select the deprecated fields
+            (Default: False)
+        :param include_typename: also select the :code:`__typename` meta-field
+            in each selection (Default: False)
+        :raises ValueError: if the level is lower than 1
+        :raises AttributeError: if a type has not been provided
+        :raises graphql.error.GraphQLError: if no field can be selected
+        """
+        if not hasattr(self, "_type"):
+            raise AttributeError(
+                "Missing type condition. Please use .on(type_condition) method"
+            )
+
+        return self.select(
+            *_select_all_fields(
+                self._type,
+                level,
+                include_deprecated=include_deprecated,
+                include_typename=include_typename,
+            )
+        )
 
     def directives(self, *directives: DSLDirective) -> Self:
         """Add directives to this inline fragment.
@@ -1487,6 +1577,41 @@ class DSLFragment(DSLSelectable, DSLFragmentSelector, DSLExecutable):
 
         return self
 
+    def select_all(
+        self,
+        level: int = 1,
+        *,
+        include_deprecated: bool = False,
+        include_typename: bool = False,
+    ) -> Self:
+        """Select all the possible fields of the type of this fragment,
+        up to the provided nesting level.
+
+        See :meth:`DSLField.select_all <gql.dsl.DSLField.select_all>`.
+
+        :param level: number of nested levels of fields to select (Default: 1)
+        :param include_deprecated: also select the deprecated fields
+            (Default: False)
+        :param include_typename: also select the :code:`__typename` meta-field
+            in each selection (Default: False)
+        :raises ValueError: if the level is lower than 1
+        :raises AttributeError: if a type has not been provided
+        :raises graphql.error.GraphQLError: if no field can be selected
+        """
+        if self._type is None:
+            raise AttributeError(
+                "Missing type condition. Please use .on(type_condition) method"
+            )
+
+        return self.select(
+            *_select_all_fields(
+                self._type,
+                level,
+                include_deprecated=include_deprecated,
+                include_typename=include_typename,
+            )
+        )
+
     def on(self, type_condition: DSLType) -> Self:
         """Provides the GraphQL type of this fragment.
 
@@ -1600,3 +1725,86 @@ def dsl_gql(
     )
 
     return GraphQLRequest(document)
+
+
+def _select_all_fields(
+    type_: Union[GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType],
+    level: int,
+    *,
+    include_deprecated: bool,
+    include_typename: bool,
+) -> List[DSLSelectable]:
+    """Generate the selection of all the possible fields of a type,
+    up to the provided nesting level.
+
+    See :meth:`DSLField.select_all <gql.dsl.DSLField.select_all>`.
+
+    :raises ValueError: if the level is lower than 1
+    :raises graphql.error.GraphQLError: if no field can be selected
+    """
+    if level < 1:
+        raise ValueError(f"The level should be at least 1. Received: {level}")
+
+    def select_fields(
+        type_: Union[GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType],
+        level: int,
+    ) -> List[DSLSelectable]:
+
+        selections: List[DSLSelectable] = []
+
+        if isinstance(type_, GraphQLUnionType):
+            # An inline fragment for each possible type, on the same level
+            for possible_type in type_.types:
+                possible_type_fields = select_fields_of_type(possible_type, level)
+                if possible_type_fields:
+                    selections.append(
+                        DSLInlineFragment()
+                        ._on_type(possible_type)
+                        .select(*possible_type_fields)
+                    )
+        else:
+            selections.extend(select_fields_of_type(type_, level))
+
+        if include_typename:
+            selections.append(DSLMetaField("__typename"))
+
+        return selections
+
+    def select_fields_of_type(
+        type_: Union[GraphQLObjectType, GraphQLInterfaceType],
+        level: int,
+    ) -> List[DSLSelectable]:
+
+        selections: List[DSLSelectable] = []
+
+        for name, field in type_.fields.items():
+
+            if field.deprecation_reason is not None and not include_deprecated:
+                continue
+
+            # We cannot select a field with required arguments without providing them
+            if any(is_required_argument(arg) for arg in field.args.values()):
+                continue
+
+            field_type = get_named_type(field.type)
+
+            if is_leaf_type(field_type):
+                selections.append(DSLField(name, type_, field))
+
+            elif level > 1:
+                assert isinstance(
+                    field_type,
+                    (GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType),
+                )
+                children = select_fields(field_type, level - 1)
+                if children:
+                    selections.append(DSLField(name, type_, field).select(*children))
+
+        return selections
+
+    selections = select_fields(type_, level)
+
+    if not selections:
+        raise GraphQLError(f"No field can be selected in type {type_.name}.")
+
+    return selections
