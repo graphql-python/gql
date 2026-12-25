@@ -137,7 +137,7 @@ def test_execute_rejects_missing_required_variable(client_with_mock_transport):
     transport.execute.return_value = ExecutionResult(data={"value": 1})
     request = gql("query ($skip: Int!) { value(skip: $skip) }")
 
-    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*was not provided"):
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*provided"):
         client.execute(request)
 
     transport.execute.assert_not_called()
@@ -157,7 +157,7 @@ def test_execute_rejects_null_required_variable(
         variable_values={"skip": None},
     )
 
-    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*must not be null"):
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*(null|None)"):
         client.execute(request)
 
     transport.execute.assert_not_called()
@@ -189,7 +189,7 @@ def test_execute_batch_rejects_missing_required_variable(client_with_mock_transp
     request = gql("query ($skip: Int!) { value(skip: $skip) }")
     valid_request = gql("{ value(skip: 0) }")
 
-    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*was not provided"):
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*provided"):
         client.execute_batch([valid_request, request])
 
     transport.execute_batch.assert_not_called()
@@ -239,17 +239,141 @@ def test_required_variable_check_before_serializing_an_empty_dict():
         "query ($skip: Int!) { value(skip: $skip) }", variable_values={}
     )
 
-    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*was not provided"):
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*provided"):
         client.execute(request)
     transport.execute.assert_not_called()
 
 
-def test_required_variable_check_without_selected_operation(client_with_mock_transport):
+values_schema = """
+enum Color { RED GREEN }
+input Filter { name: String!, color: Color, tags: [String!] }
+type Query { value(n: Int!, filter: Filter, colors: [Color!]): Int }
+"""
+
+values_query = """
+query ($n: Int!, $filter: Filter, $colors: [Color!]) {
+  value(n: $n, filter: $filter, colors: $colors)
+}
+"""
+
+
+@pytest.fixture
+def values_client() -> tuple[Client, mock.Mock]:
+    transport = mock.create_autospec(Transport, instance=True)
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    transport.execute_batch.return_value = [ExecutionResult(data={"value": 1})] * 2
+    client = Client(schema=values_schema, transport=transport, check_variables=True)
+    return client, transport
+
+
+@pytest.mark.parametrize(
+    "variable_values, error",
+    [
+        ({"n": "1"}, r"Variable '\$n'.*Int cannot represent non-integer value: '1'"),
+        ({"n": 1.5}, r"Variable '\$n'.*Int cannot represent non-integer value: 1.5"),
+        ({"n": 1, "colors": ["BLUE"]}, r"Value 'BLUE' does not exist in 'Color' enum"),
+        (
+            {"n": 1, "filter": {"name": "a", "nmae": "b"}},
+            r"Variable '\$filter'.*'nmae'",
+        ),
+        (
+            {"n": 1, "filter": {"color": "RED"}},
+            r"Variable '\$filter'.*'name'",
+        ),
+        (
+            {"n": 1, "filter": {"name": "a", "tags": ["t", 3]}},
+            r"Variable '\$filter'.*tags\[1\]",
+        ),
+    ],
+    ids=[
+        "string-for-int",
+        "float-for-int",
+        "unknown-enum-value",
+        "unknown-input-field",
+        "missing-input-field",
+        "invalid-list-item",
+    ],
+)
+def test_execute_rejects_invalid_variable_value(values_client, variable_values, error):
+    client, transport = values_client
+    request = GraphQLRequest(values_query, variable_values=variable_values)
+
+    with pytest.raises(GraphQLError, match=error):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("serialize_variables", [False, True])
+def test_execute_rejects_undefined_variable(values_client, serialize_variables):
+    """A provided variable which is not defined by the operation is refused,
+    even if the serialization of the variable values would ignore it."""
+    client, transport = values_client
+    request = GraphQLRequest(values_query, variable_values={"n": 1, "colours": []})
+
+    with pytest.raises(
+        GraphQLError, match=r"Variable '\$colours' was provided but is not defined"
+    ):
+        client.execute(request, serialize_variables=serialize_variables)
+
+    transport.execute.assert_not_called()
+
+
+def test_execute_accepts_valid_variable_values(values_client):
+    client, transport = values_client
+    request = GraphQLRequest(
+        values_query,
+        variable_values={
+            "n": 1,
+            "filter": {"name": "a", "color": "RED", "tags": ["t"]},
+            "colors": "GREEN",
+        },
+    )
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+def test_execute_batch_rejects_invalid_variable_value(values_client):
+    client, transport = values_client
+    valid_request = GraphQLRequest(values_query, variable_values={"n": 1})
+    invalid_request = GraphQLRequest(values_query, variable_values={"n": "1"})
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$n'"):
+        client.execute_batch([valid_request, invalid_request])
+
+    transport.execute_batch.assert_not_called()
+
+
+def test_validate_request_checks_variable_values(values_client):
+    client, _ = values_client
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$n'"):
+        client.validate_request(GraphQLRequest(values_query, variable_values={}))
+
+    client.validate_request(GraphQLRequest(values_query, variable_values={"n": 1}))
+
+
+def test_variable_values_not_checked_without_check_variables(values_client):
+    client, transport = values_client
+    client.check_variables = False
+    request = GraphQLRequest(values_query, variable_values={"n": "1", "other": 2})
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+@pytest.mark.parametrize("variable_values", [None, {"skip": 1}])
+def test_required_variable_check_without_selected_operation(
+    client_with_mock_transport, variable_values
+):
+    """Without a selected operation, let the backend return the error"""
     client, transport = client_with_mock_transport
     request = gql("""
         query First($skip: Int!) { value(skip: $skip) }
         query Second { value(skip: 1) }
         """)
+    request.variable_values = variable_values
     transport.execute.return_value = ExecutionResult(
         errors=[GraphQLError("Must provide operation name")]
     )
