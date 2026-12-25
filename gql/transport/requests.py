@@ -69,12 +69,12 @@ class RequestsHTTPTransport(Transport):
         """Initialize the transport with the given request parameters.
 
         :param url: The GraphQL server URL.
-        :param headers: Dictionary of HTTP Headers to send with
-            :meth:`requests.Session.request` (Default: None).
-        :param cookies: Dict or CookieJar object to send with
-            :meth:`requests.Session.request` (Default: None).
-        :param auth: Auth tuple or callable to enable Basic/Digest/Custom HTTP Auth
-            (Default: None).
+        :param headers: Dictionary of HTTP Headers, saved in the
+            :class:`requests.Session` during connect (Default: None).
+        :param cookies: Dict or CookieJar object, saved in the
+            :class:`requests.Session` during connect (Default: None).
+        :param auth: Auth tuple or callable to enable Basic/Digest/Custom HTTP Auth,
+            saved in the :class:`requests.Session` during connect (Default: None).
         :param use_json: Send request body as JSON instead of form-urlencoded
             (Default: True).
         :param timeout: Specifies a default timeout for requests (Default: None).
@@ -124,8 +124,13 @@ class RequestsHTTPTransport(Transport):
             # Creating a session that can later be re-use to configure custom mechanisms
             self.session = requests.Session()
 
+            # Save the connection settings in the session, like the other transports
             if self.headers:
                 self.session.headers.update(self.headers)
+            if self.cookies:
+                self.session.cookies.update(self.cookies)
+            self.session.auth = self.auth
+            self.session.verify = self.verify
 
             # If we specified some retries, we provide a predefined retry-logic
             if self.retries > 0:
@@ -157,10 +162,10 @@ class RequestsHTTPTransport(Transport):
         else:
             payload = [req.payload for req in request]
 
+        # The headers, cookies and auth are saved in the session during connect.
+        # verify is also sent with each request: requests would ignore
+        # session.verify if the REQUESTS_CA_BUNDLE environment variable is set.
         post_args: Dict[str, Any] = {
-            "headers": self.headers,
-            "auth": self.auth,
-            "cookies": self.cookies,
             "timeout": timeout or self.default_timeout,
             "verify": self.verify,
         }
@@ -234,12 +239,7 @@ class RequestsHTTPTransport(Transport):
 
         post_args["data"] = data
 
-        if post_args["headers"] is None:
-            post_args["headers"] = {}
-        else:
-            post_args["headers"] = dict(post_args["headers"])
-
-        post_args["headers"]["Content-Type"] = data.content_type
+        post_args["headers"] = {"Content-Type": data.content_type}
 
         return post_args
 

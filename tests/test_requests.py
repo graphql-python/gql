@@ -1275,14 +1275,99 @@ async def test_requests_json_deserializer(aiohttp_server, run_sync_test):
     await run_sync_test(server, test_code)
 
 
-def test_requests_save_headers_in_session():
-    """Regression test for issue #613"""
+@pytest.mark.aiohttp
+@pytest.mark.asyncio
+async def test_requests_headers_and_auth(aiohttp_server, run_sync_test):
+    """The headers and auth saved in the session are sent with each request,
+    and the headers of extra_args are added to the headers of the transport"""
+    import base64
+
+    from aiohttp import web
+    from requests.auth import HTTPBasicAuth
+
     from gql.transport.requests import RequestsHTTPTransport
 
-    transport = RequestsHTTPTransport("url", headers={"test": "header"})
+    received = []
+
+    async def handler(request):
+        received.append(request.headers)
+        return web.Response(text=query1_server_answer, content_type="application/json")
+
+    app = web.Application()
+    app.router.add_route("POST", "/", handler)
+    server = await aiohttp_server(app)
+
+    url = server.make_url("/")
+
+    def test_code():
+        transport = RequestsHTTPTransport(
+            url=url,
+            headers={"X-Team": "a"},
+            auth=HTTPBasicAuth("user", "pass"),
+        )
+
+        with Client(transport=transport) as session:
+            query = gql(query1_str)
+            session.execute(query)
+            session.execute(query, extra_args={"headers": {"X-Request": "b"}})
+
+    await run_sync_test(server, test_code)
+
+    basic = "Basic " + base64.b64encode(b"user:pass").decode()
+    assert [h.get("X-Team") for h in received] == ["a", "a"]
+    assert [h.get("Authorization") for h in received] == [basic, basic]
+    assert [h.get("X-Request") for h in received] == [None, "b"]
+
+
+def test_requests_verify_sent_with_each_request(monkeypatch):
+    """verify is also sent with each request, as requests ignores session.verify
+    if the REQUESTS_CA_BUNDLE environment variable is set"""
+    from unittest import mock
+
+    import requests
+
+    from gql.transport.requests import RequestsHTTPTransport
+
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/path/to/ca-bundle.pem")
+
+    transport = RequestsHTTPTransport("https://example.com/graphql", verify=False)
+    transport.connect()
+    assert transport.session is not None
+    assert transport.session.verify is False
+
+    response = mock.Mock(spec=requests.Response, status_code=200, headers={})
+    response.text = query1_server_answer
+    response.json.return_value = {"data": {}}
+    with mock.patch.object(
+        transport.session, "request", return_value=response
+    ) as request_mock:
+        transport.execute(GraphQLRequest(query1_str))
+
+    assert request_mock.call_args.kwargs["verify"] is False
+    assert "headers" not in request_mock.call_args.kwargs
+    transport.close()
+
+
+def test_requests_save_headers_in_session():
+    """Regression test for issue #613"""
+    from requests.auth import HTTPBasicAuth
+
+    from gql.transport.requests import RequestsHTTPTransport
+
+    auth = HTTPBasicAuth("user", "pass")
+    transport = RequestsHTTPTransport(
+        "url",
+        headers={"test": "header"},
+        cookies={"cookie1": "val1"},
+        auth=auth,
+        verify="/path/to/ca-bundle.pem",
+    )
     transport.connect()
     assert transport.session
     assert transport.session.headers["test"] == "header"
+    assert transport.session.cookies["cookie1"] == "val1"
+    assert transport.session.auth is auth
+    assert transport.session.verify == "/path/to/ca-bundle.pem"
 
     transport2 = RequestsHTTPTransport("url")
     transport2.connect()
