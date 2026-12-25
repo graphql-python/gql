@@ -1,8 +1,7 @@
 import io
 import os
-import warnings
 from contextlib import ExitStack, contextmanager
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Type
+from typing import Any, AsyncGenerator, Dict, Iterator, List, Optional, Tuple
 
 
 class FileVar:
@@ -107,7 +106,6 @@ FileUpload = Tuple[Dict, Dict[str, FileVar]]
 @contextmanager
 def prepare_file_upload(
     variables: Optional[Dict],
-    file_classes: Tuple[Type[Any], ...],
     *,
     enabled: bool,
     transport_supports_streaming: bool = False,
@@ -118,7 +116,7 @@ def prepare_file_upload(
         return
 
     assert variables is not None
-    nulled_variables, files = extract_files(variables, file_classes)
+    nulled_variables, files = extract_files(variables)
     # The same file can be used multiple times in the variables
     filevars = list(dict.fromkeys(files.values()))
     open_files(filevars, transport_supports_streaming)
@@ -154,13 +152,18 @@ def get_file_map(
 FILE_UPLOAD_DOCS = "https://gql.readthedocs.io/en/latest/usage/file_upload.html"
 
 
-def extract_files(variables: Dict, file_classes: Tuple[Type[Any], ...]) -> FileUpload:
+def extract_files(variables: Dict) -> FileUpload:
+    """Extract the FileVar objects from the variables.
+
+    :return: the variables with the files replaced by None, and the files by path
+    :raises TypeError: if a file is not inside a FileVar
+    """
     files: Dict[str, FileVar] = {}
 
     def recurse_extract(path, obj):
         """
         recursively traverse obj, doing a deepcopy, but
-        replacing any file-like objects with nulls and
+        replacing any FileVar objects with nulls and
         shunting the originals off to the side.
         """
         if isinstance(obj, list):
@@ -175,21 +178,16 @@ def extract_files(variables: Dict, file_classes: Tuple[Type[Any], ...]) -> FileU
                 value = recurse_extract(f"{path}.{key}", value)
                 nulled_dict[key] = value
             return nulled_dict
-        elif isinstance(obj, file_classes):
-            # extract obj from its parent and put it into files instead.
-            warnings.warn(
-                "Not using FileVar for file upload is deprecated. "
-                f"See {FILE_UPLOAD_DOCS} for details.",
-                DeprecationWarning,
-            )
-            name = getattr(obj, "name", None)
-            content_type = getattr(obj, "content_type", None)
-            files[path] = FileVar(obj, filename=name, content_type=content_type)
-            return None
         elif isinstance(obj, FileVar):
             # extract obj from its parent and put it into files instead.
             files[path] = obj
             return None
+        elif hasattr(obj, "read") or isinstance(obj, AsyncGenerator):
+            # opened file, aiohttp StreamReader or async generator
+            raise TypeError(
+                f"The file in {path} should be inside a FileVar object, "
+                f"not {type(obj).__name__}. See {FILE_UPLOAD_DOCS} for details."
+            )
         else:
             # base case: pass through unchanged
             return obj

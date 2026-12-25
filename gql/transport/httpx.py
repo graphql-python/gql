@@ -1,4 +1,3 @@
-import io
 import json
 import logging
 from typing import (
@@ -11,7 +10,6 @@ from typing import (
     NoReturn,
     Optional,
     Tuple,
-    Type,
     Union,
 )
 
@@ -38,8 +36,6 @@ log = logging.getLogger(__name__)
 
 
 class _HTTPXTransport:
-    file_classes: Tuple[Type[Any], ...] = (io.IOBase,)
-
     response_headers: Optional[httpx.Headers] = None
 
     def __init__(
@@ -239,7 +235,7 @@ class HTTPXTransport(Transport, _HTTPXTransport):
             raise TransportClosed("Transport is not connected")
 
         with prepare_file_upload(
-            request.variable_values, self.file_classes, enabled=upload_files
+            request.variable_values, enabled=upload_files
         ) as upload:
             post_args = self._prepare_request(
                 request,
@@ -336,7 +332,7 @@ class HTTPXAsyncTransport(AsyncTransport, _HTTPXTransport):
             raise TransportClosed("Transport is not connected")
 
         with prepare_file_upload(
-            request.variable_values, self.file_classes, enabled=upload_files
+            request.variable_values, enabled=upload_files
         ) as upload:
             post_args = self._prepare_request(
                 request,

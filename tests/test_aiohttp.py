@@ -669,21 +669,6 @@ async def test_aiohttp_file_upload(aiohttp_server):
 
             file_path = test_file.filename
 
-            # Using an opened file
-            with open(file_path, "rb") as f:
-
-                query.variable_values = {"file": f, "other_var": 42}
-
-                # Execute query asynchronously
-                with pytest.warns(
-                    DeprecationWarning,
-                    match="Not using FileVar for file upload is deprecated",
-                ):
-                    result = await session.execute(query, upload_files=True)
-
-            success = result["success"]
-            assert success
-
             # Using an opened file inside a FileVar object
             with open(file_path, "rb") as f:
 
@@ -735,23 +720,6 @@ async def test_aiohttp_file_upload_with_content_type(aiohttp_server):
             query = gql(file_upload_mutation_1)
 
             file_path = test_file.filename
-
-            # Using an opened file
-            with open(file_path, "rb") as f:
-
-                # Setting the content_type
-                f.content_type = "application/pdf"  # type: ignore
-
-                query.variable_values = {"file": f, "other_var": 42}
-
-                with pytest.warns(
-                    DeprecationWarning,
-                    match="Not using FileVar for file upload is deprecated",
-                ):
-                    result = await session.execute(query, upload_files=True)
-
-            success = result["success"]
-            assert success
 
             # Using an opened file inside a FileVar object
             with open(file_path, "rb") as f:
@@ -993,22 +961,6 @@ async def test_aiohttp_stream_reader_upload(aiohttp_server):
 
     transport = AIOHTTPTransport(url=url, timeout=10)
 
-    # Not using FileVar
-    async with Client(transport=transport) as session:
-        query = gql(file_upload_mutation_1)
-        async with ClientSession() as client:
-            async with client.get(binary_data_url) as resp:
-                query.variable_values = {"file": resp.content, "other_var": 42}
-
-                with pytest.warns(
-                    DeprecationWarning,
-                    match="Not using FileVar for file upload is deprecated",
-                ):
-                    result = await session.execute(query, upload_files=True)
-
-    success = result["success"]
-    assert success
-
     # Using FileVar
     async with Client(transport=transport) as session:
         query = gql(file_upload_mutation_1)
@@ -1061,20 +1013,6 @@ async def test_aiohttp_async_generator_upload(aiohttp_server):
                 while chunk:
                     yield chunk
                     chunk = await f.read(64 * 1024)
-
-        # Not using FileVar
-        async with Client(transport=transport) as session:
-
-            query.variable_values = {"file": file_sender(file_path), "other_var": 42}
-
-            with pytest.warns(
-                DeprecationWarning,
-                match="Not using FileVar for file upload is deprecated",
-            ):
-                result = await session.execute(query, upload_files=True)
-
-            success = result["success"]
-            assert success
 
         # Using FileVar
         async with Client(transport=transport) as session:
