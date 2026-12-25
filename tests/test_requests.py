@@ -649,26 +649,11 @@ async def test_requests_file_upload(aiohttp_server, run_sync_test):
 
                 file_path = test_file.filename
 
-                # Using an opened file
-                with open(file_path, "rb") as f:
-
-                    query.variable_values = {"file": f, "other_var": 42}
-
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
-
-                    assert execution_result["success"]
-
                 # Using an opened file inside a FileVar object
                 with open(file_path, "rb") as f:
 
                     query.variable_values = {"file": FileVar(f), "other_var": 42}
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("error")  # Turn warnings into errors
-                        execution_result = session.execute(query, upload_files=True)
+                    execution_result = session.execute(query, upload_files=True)
 
                     assert execution_result["success"]
 
@@ -711,21 +696,6 @@ async def test_requests_file_upload_with_content_type(aiohttp_server, run_sync_t
                 query = gql(file_upload_mutation_1)
 
                 file_path = test_file.filename
-
-                # Using an opened file
-                with open(file_path, "rb") as f:
-
-                    # Setting the content_type
-                    f.content_type = "application/pdf"  # type: ignore
-
-                    query.variable_values = {"file": f, "other_var": 42}
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
-
-                    assert execution_result["success"]
 
                 # Using an opened file inside a FileVar object
                 with open(file_path, "rb") as f:
@@ -866,12 +836,8 @@ async def test_requests_file_upload_additional_headers(aiohttp_server, run_sync_
 
                 with open(file_path, "rb") as f:
 
-                    query.variable_values = {"file": f, "other_var": 42}
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
+                    query.variable_values = {"file": FileVar(f), "other_var": 42}
+                    execution_result = session.execute(query, upload_files=True)
 
                     assert execution_result["success"]
 
@@ -915,13 +881,9 @@ async def test_requests_binary_file_upload(aiohttp_server, run_sync_test):
 
                 with open(file_path, "rb") as f:
 
-                    query.variable_values = {"file": f, "other_var": 42}
+                    query.variable_values = {"file": FileVar(f), "other_var": 42}
 
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
+                    execution_result = session.execute(query, upload_files=True)
 
                     assert execution_result["success"]
 
@@ -980,29 +942,6 @@ async def test_requests_file_upload_two_files(aiohttp_server, run_sync_test):
                 with Client(transport=transport) as session:
 
                     query = gql(file_upload_mutation_2)
-
-                    # Old method
-                    file_path_1 = test_file_1.filename
-                    file_path_2 = test_file_2.filename
-
-                    f1 = open(file_path_1, "rb")
-                    f2 = open(file_path_2, "rb")
-
-                    query.variable_values = {
-                        "file1": f1,
-                        "file2": f2,
-                    }
-
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
-
-                    assert execution_result["success"]
-
-                    f1.close()
-                    f2.close()
 
                     # Using FileVar
                     file_path_1 = test_file_1.filename
@@ -1079,26 +1018,6 @@ async def test_requests_file_upload_list_of_two_files(aiohttp_server, run_sync_t
                 with Client(transport=transport) as session:
 
                     query = gql(file_upload_mutation_3)
-
-                    # Old method
-                    file_path_1 = test_file_1.filename
-                    file_path_2 = test_file_2.filename
-
-                    f1 = open(file_path_1, "rb")
-                    f2 = open(file_path_2, "rb")
-
-                    query.variable_values = {"files": [f1, f2]}
-
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
-
-                    assert execution_result["success"]
-
-                    f1.close()
-                    f2.close()
 
                     # Using FileVar
                     file_path_1 = test_file_1.filename

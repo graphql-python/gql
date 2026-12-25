@@ -1,5 +1,8 @@
 import asyncio
+import io
+import os
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -384,3 +387,160 @@ async def test_same_file_used_for_multiple_variables(
         "1": ["variables.b.0"],
     }
     assert received == {"0": b"same content", "1": b"other content"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport_name, kind",
+    [
+        pytest.param("aiohttp", "file", marks=pytest.mark.aiohttp),
+        pytest.param("aiohttp", "stream_reader", marks=pytest.mark.aiohttp),
+        pytest.param("aiohttp", "async_generator", marks=pytest.mark.aiohttp),
+        pytest.param("requests", "file", marks=pytest.mark.requests),
+        pytest.param("httpx", "file", marks=pytest.mark.httpx),
+        pytest.param("httpx_async", "file", marks=pytest.mark.httpx),
+    ],
+)
+async def test_file_upload_requires_filevar(transport_name, kind):
+    """A file which is not inside a FileVar should be refused with a clear error"""
+
+    url = "http://127.0.0.1:1/"
+
+    transport: Any
+    if transport_name == "aiohttp":
+        from gql.transport.aiohttp import AIOHTTPTransport
+
+        transport = AIOHTTPTransport(url=url)
+    elif transport_name == "requests":
+        from gql.transport.requests import RequestsHTTPTransport
+
+        transport = RequestsHTTPTransport(url=url)
+    elif transport_name == "httpx":
+        from gql.transport.httpx import HTTPXTransport
+
+        transport = HTTPXTransport(url=url)
+    else:
+        from gql.transport.httpx import HTTPXAsyncTransport
+
+        transport = HTTPXAsyncTransport(url=url)
+
+    file: Any
+    if kind == "file":
+        file = io.BytesIO(b"content")
+    elif kind == "stream_reader":
+        from aiohttp import StreamReader
+
+        file = StreamReader(mock.Mock(), limit=1, loop=asyncio.get_running_loop())
+    else:
+
+        async def generator():
+            yield b"content"  # pragma: no cover
+
+        file = generator()
+
+    query = gql("mutation ($files: [Upload!]!) { upload(files: $files) }")
+    query.variable_values = {"files": [FileVar("not_opened"), file]}
+
+    client = Client(transport=transport)
+
+    match = f"variables.files.1 should be inside a FileVar.*{type(file).__name__}"
+
+    with pytest.raises(TypeError, match=match):
+        if isinstance(transport, AsyncTransport):
+            await client.execute_async(query, upload_files=True)
+        else:
+            client.execute(query, upload_files=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.aiohttp
+@pytest.mark.parametrize(
+    "transport_name",
+    [
+        "aiohttp",
+        pytest.param("requests", marks=pytest.mark.requests),
+        pytest.param("httpx", marks=pytest.mark.httpx),
+        pytest.param("httpx_async", marks=pytest.mark.httpx),
+    ],
+)
+@pytest.mark.parametrize(
+    "kind, expected",
+    [
+        ("path", "test.txt"),
+        ("streaming", "test.txt"),
+        ("opened", "test.txt"),
+        ("opened_with_filename", "other.txt"),
+        ("file_descriptor", "0"),
+        ("bytes_io", "0"),
+    ],
+)
+async def test_file_upload_default_filename(
+    aiohttp_server, tmp_path, transport_name, kind, expected
+):
+    from aiohttp import web
+
+    if kind == "streaming" and transport_name != "aiohttp":
+        pytest.skip("streaming is only supported with aiohttp")
+
+    received = []
+
+    async def handler(request):
+        field = (await request.post())["0"]
+        received.append((field.filename, field.file.read()))
+        return web.json_response({"data": {"success": True}})
+
+    app = web.Application()
+    app.router.add_post("/", handler)
+    server = await aiohttp_server(app)
+    url = str(server.make_url("/"))
+
+    transport: Any
+    if transport_name == "aiohttp":
+        from gql.transport.aiohttp import AIOHTTPTransport
+
+        transport = AIOHTTPTransport(url=url)
+    elif transport_name == "requests":
+        from gql.transport.requests import RequestsHTTPTransport
+
+        transport = RequestsHTTPTransport(url=url)
+    elif transport_name == "httpx":
+        from gql.transport.httpx import HTTPXTransport
+
+        transport = HTTPXTransport(url=url)
+    else:
+        from gql.transport.httpx import HTTPXAsyncTransport
+
+        transport = HTTPXAsyncTransport(url=url)
+
+    path = str(tmp_path / "test.txt")
+
+    with open(path, "wb") as f:
+        f.write(b"content")
+
+    query = gql("mutation ($file: Upload!) { upload(file: $file) }")
+
+    fd = os.open(path, os.O_RDONLY)
+
+    # The name of a file opened from a file descriptor is an integer
+    with open(path, "rb") as opened, open(fd, "rb") as from_descriptor:
+        assert isinstance(from_descriptor.name, int)
+
+        file_var = {
+            "path": FileVar(path),
+            "streaming": FileVar(path, streaming=True),
+            "opened": FileVar(opened),
+            "opened_with_filename": FileVar(opened, filename="other.txt"),
+            "file_descriptor": FileVar(from_descriptor),
+            "bytes_io": FileVar(io.BytesIO(b"content")),
+        }[kind]
+
+        query.variable_values = {"file": file_var}
+
+        client = Client(transport=transport)
+
+        if isinstance(transport, AsyncTransport):
+            await client.execute_async(query, upload_files=True)
+        else:
+            await asyncio.to_thread(client.execute, query, upload_files=True)
+
+    assert received == [(expected, b"content")]

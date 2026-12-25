@@ -1,5 +1,4 @@
 import asyncio
-import io
 import json
 import logging
 from ssl import SSLContext
@@ -11,8 +10,6 @@ from typing import (
     List,
     Mapping,
     Optional,
-    Tuple,
-    Type,
     Union,
 )
 
@@ -50,12 +47,6 @@ class AIOHTTPTransport(AsyncTransport):
 
     This transport use the aiohttp library with asyncio.
     """
-
-    file_classes: Tuple[Type[Any], ...] = (
-        io.IOBase,
-        aiohttp.StreamReader,
-        AsyncGenerator,
-    )
 
     def __init__(
         self,
@@ -353,7 +344,6 @@ class AIOHTTPTransport(AsyncTransport):
 
         with prepare_file_upload(
             request.variable_values,
-            self.file_classes,
             enabled=upload_files,
             transport_supports_streaming=True,
         ) as upload:
