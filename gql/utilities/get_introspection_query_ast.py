@@ -23,6 +23,11 @@ def get_introspection_query_ast(
     Optionally, you can exclude descriptions, include specification URLs,
     include repeatability of directives, and specify whether to include
     the schema description as well.
+
+    :param type_recursion_level: the maximum number of nested list and non-null
+        wrappers of a type. The default of 7 is enough for :code:`[[[Int!]!]!]!`.
+        graphql-core uses 9 by default, but this makes the query deeper and
+        it could then be refused by servers limiting the depth of the queries.
     """
 
     ds = DSLSchema(GraphQLSchema())

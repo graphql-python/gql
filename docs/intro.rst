@@ -76,10 +76,10 @@ To install gql with less dependencies, you might want to instead install a combi
 following packages: :code:`gql-with-aiohttp`, :code:`gql-with-websockets`, :code:`gql-with-requests`,
 :code:`gql-with-botocore`
 
-If you want to have the latest pre-releases version of gql and graphql-core, you can install
-them with conda using::
+If you want to have the latest pre-release version of gql, you can install
+it with conda using::
 
-    conda install -c conda-forge -c conda-forge/label/graphql_core_alpha -c conda-forge/label/gql_beta gql-with-all
+    conda install -c conda-forge -c conda-forge/label/gql_beta gql-with-all
 
 Reporting Issues and Contributing
 ---------------------------------
