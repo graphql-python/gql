@@ -244,11 +244,9 @@ class PhoenixChannelWebsocketsTransport(SubscriptionTransportBase):
             return value
 
         def _required_subscription_id(
-            d: Any, label: str, must_exist: bool = False, must_not_exist: bool = False
+            d: Any, label: str, must_not_exist: bool = False
         ) -> str:
             subscription_id = str(_required_value(d, "subscriptionId", label))
-            if must_exist and (subscription_id not in self.subscriptions):
-                raise ValueError("unregistered subscriptionId")
             if must_not_exist and (subscription_id in self.subscriptions):
                 raise ValueError("previously registered subscriptionId")
 
@@ -277,9 +275,13 @@ class PhoenixChannelWebsocketsTransport(SubscriptionTransportBase):
             if event == "subscription:data":
                 payload = _required_value(json_answer, "payload", "answer")
 
-                subscription_id = _required_subscription_id(
-                    payload, "payload", must_exist=True
-                )
+                subscription_id = _required_subscription_id(payload, "payload")
+
+                if subscription_id not in self.subscriptions:
+                    # The server can still send data after we unsubscribed,
+                    # until it receives our unsubscribe message
+                    log.debug(f"Ignoring data for subscription {subscription_id}")
+                    return "data", None, None
 
                 result = _validate_data_response(payload.get("result"), "result")
 

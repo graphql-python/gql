@@ -394,3 +394,64 @@ async def test_phoenix_channel_heartbeat(server, subscription_str):
 
         # Using aclose here to make it stop cleanly on pypy
         await generator.aclose()
+
+
+async def server_late_data(ws):
+    """Send data for the subscription after receiving the unsubscribe message"""
+    from .conftest import PhoenixChannelServerHelper
+
+    await PhoenixChannelServerHelper.send_connection_ack(ws)
+
+    data = countdown_data_template.format(
+        subscription_id=test_subscription_id, number=1
+    )
+
+    async for message in ws:
+        json_message = json.loads(message)
+        event = json_message["event"]
+        query_id = json_message["ref"]
+
+        subscription_reply = subscription_reply_template.format(
+            subscription_id=test_subscription_id,
+            channel_name=test_channel,
+            query_id=query_id,
+        )
+
+        if event == "unsubscribe":
+            await ws.send(data)
+            await ws.send(subscription_reply)
+        elif event == "doc" and "subscription" in json_message["payload"]["query"]:
+            await ws.send(subscription_reply)
+            await ws.send(data)
+        elif event == "doc":
+            await ws.send(
+                '{"event":"phx_reply","payload":{"response":{"data":{"hello":"world"}},'
+                f'"status":"ok"}},"ref":{query_id},"topic":"{test_channel}"}}'
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [server_late_data], indirect=True)
+async def test_phoenix_channel_subscription_late_data(server):
+    """Data received after leaving a subscription should be ignored
+    instead of closing the connection."""
+    from gql.transport.phoenix_channel_websockets import (
+        PhoenixChannelWebsocketsTransport,
+    )
+
+    transport = PhoenixChannelWebsocketsTransport(
+        channel_name=test_channel,
+        url=f"ws://{server.hostname}:{server.port}/graphql",
+    )
+
+    async with Client(transport=transport, execute_timeout=2) as session:
+
+        generator = session.subscribe(gql(countdown_subscription_str.format(count=1)))
+        async for result in generator:
+            assert result == {"countdown": {"number": 1}}
+            break
+        await generator.aclose()
+
+        # The late data is received before the answer of this query
+        result = await session.execute(gql("query { hello }"))
+        assert result == {"hello": "world"}
