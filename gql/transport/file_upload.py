@@ -22,6 +22,7 @@ class FileVar:
         self.streaming_block_size = streaming_block_size
 
         self._file_opened: bool = False
+        self._file_path: Optional[str] = None
 
     def open_file(
         self,
@@ -40,7 +41,8 @@ class FileVar:
                     # By default we set the filename to the basename
                     # of the opened file
                     self.filename = os.path.basename(self.f)
-                self.f = open(self.f, "rb")
+                self._file_path = self.f
+                self.f = open(self._file_path, "rb")
                 self._file_opened = True
 
     def close_file(self) -> None:
@@ -48,6 +50,12 @@ class FileVar:
             assert isinstance(self.f, io.IOBase)
             self.f.close()
             self._file_opened = False
+
+        if self._file_path is not None:
+            # Restore the path so that the file can be opened again
+            # if the same FileVar is reused (for example for a retry)
+            self.f = self._file_path
+            self._file_path = None
 
     def _make_file_streamer(self) -> None:
         assert isinstance(self.f, str), "streaming option needs a filepath str"
@@ -59,7 +67,8 @@ class FileVar:
                 while chunk := await f.read(self.streaming_block_size):
                     yield chunk
 
-        self.f = file_sender(self.f)
+        self._file_path = self.f
+        self.f = file_sender(self._file_path)
 
 
 def open_files(

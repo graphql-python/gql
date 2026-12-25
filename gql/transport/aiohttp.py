@@ -9,6 +9,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Tuple,
     Type,
@@ -19,7 +20,7 @@ import aiohttp
 from aiohttp import BodyPartReader, MultipartReader
 from aiohttp.client_exceptions import ClientResponseError
 from aiohttp.client_reqrep import Fingerprint
-from aiohttp.helpers import BasicAuth
+from aiohttp.helpers import BasicAuth, parse_mimetype
 from aiohttp.typedefs import LooseCookies, LooseHeaders
 from graphql import ExecutionResult
 from multidict import CIMultiDictProxy
@@ -301,7 +302,9 @@ class AIOHTTPTransport(AsyncTransport):
 
         result = await self._get_json_result(response)
 
-        if "errors" not in result and "data" not in result:
+        if not isinstance(result, Mapping) or (
+            "errors" not in result and "data" not in result
+        ):
             await self._raise_response_error(
                 response, 'No "data" or "errors" keys in answer'
             )
@@ -456,10 +459,13 @@ class AIOHTTPTransport(AsyncTransport):
                     yield await self._prepare_result(resp)
                     return
 
+                # Note: the boundary is chosen by the server
+                mimetype = parse_mimetype(initial_content_type)
+                spec = mimetype.parameters.get("subscriptionspec", "")
                 if (
-                    ("multipart/mixed" not in initial_content_type)
-                    or ("boundary=graphql" not in initial_content_type)
-                    or ("subscriptionSpec=1.0" not in initial_content_type)
+                    (mimetype.type, mimetype.subtype) != ("multipart", "mixed")
+                    or not mimetype.parameters.get("boundary")
+                    or not spec.startswith("1.0")
                 ):
                     raise TransportProtocolError(
                         f"Unexpected content-type: {initial_content_type}. "

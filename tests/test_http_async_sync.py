@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -182,6 +183,11 @@ async def test_upload_response_with_close_failure(
     close_error = OSError("close failed")
 
     class BrokenClose(FileVar):
+        def open_file(self, *args, **kwargs):
+            super().open_file(*args, **kwargs)
+            # close_file restores the path in self.f, so keep the opened file
+            self.handle = self.f
+
         def close_file(self):
             super().close_file()
             raise close_error
@@ -225,7 +231,7 @@ async def test_upload_response_with_close_failure(
             await asyncio.to_thread(client.execute, query, upload_files=True)
 
     assert received == [b"hello"]
-    assert file.f.closed
+    assert file.handle.closed
     error = raised.value
     if expected is OSError:
         assert error is close_error
@@ -235,3 +241,64 @@ async def test_upload_response_with_close_failure(
             assert error.code == 503
         else:
             assert str(error).endswith("Not a JSON answer: invalid")
+
+
+@pytest.mark.aiohttp
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport_name", ["aiohttp", "httpx", "requests"])
+@pytest.mark.parametrize("answer", ["null", "3", '"data"', '["errors"]'])
+@pytest.mark.parametrize(
+    "status, expected_exception",
+    [(200, TransportProtocolError), (500, TransportServerError)],
+)
+async def test_http_json_answer_is_not_an_object(
+    aiohttp_server,
+    run_sync_test,
+    transport_name,
+    answer,
+    status,
+    expected_exception,
+):
+    """A valid JSON answer which is not an object should raise a transport error"""
+
+    from aiohttp import web
+
+    async def handler(request):
+        return web.Response(text=answer, content_type="application/json", status=status)
+
+    app = web.Application()
+    app.router.add_route("POST", "/", handler)
+    server = await aiohttp_server(app)
+
+    url = str(server.make_url("/"))
+    query = gql("{ hello }")
+
+    transport: Any
+
+    if transport_name == "aiohttp":
+        from gql.transport.aiohttp import AIOHTTPTransport
+
+        transport = AIOHTTPTransport(url=url)
+    elif transport_name == "httpx":
+        pytest.importorskip("httpx2")
+        from gql.transport.httpx import HTTPXTransport
+
+        transport = HTTPXTransport(url=url)
+    else:
+        pytest.importorskip("requests")
+        from gql.transport.requests import RequestsHTTPTransport
+
+        transport = RequestsHTTPTransport(url=url)
+
+    client = Client(transport=transport)
+
+    if transport_name == "aiohttp":
+        with pytest.raises(expected_exception):
+            await client.execute_async(query)
+    else:
+
+        def test_code():
+            with pytest.raises(expected_exception):
+                client.execute_sync(query)
+
+        await run_sync_test(server, test_code)

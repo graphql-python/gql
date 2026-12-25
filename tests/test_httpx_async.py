@@ -641,6 +641,17 @@ This file will be sent in the GraphQL mutation
 """
 
 
+class TrackedFileVar(FileVar):
+    """FileVar keeping a reference to the opened file, to check that it is closed.
+
+    close_file restores the file path in self.f, so self.f cannot be used for this.
+    """
+
+    def open_file(self, *args, **kwargs):
+        super().open_file(*args, **kwargs)
+        self.handle = self.f
+
+
 @pytest.mark.asyncio
 async def test_concurrent_uploads_close_only_their_own_files(tmp_path):
     from gql.transport.httpx import HTTPXAsyncTransport, httpx
@@ -663,7 +674,7 @@ async def test_concurrent_uploads_close_only_their_own_files(tmp_path):
     )
     path = tmp_path / "upload.txt"
     path.write_text("example")
-    first, second = FileVar(str(path)), FileVar(str(path))
+    first, second = TrackedFileVar(str(path)), TrackedFileVar(str(path))
 
     async with Client(transport=transport) as session:
 
@@ -679,12 +690,12 @@ async def test_concurrent_uploads_close_only_their_own_files(tmp_path):
         second_task = asyncio.create_task(upload(second, "second"))
         try:
             await asyncio.wait_for(first_task, timeout=5)
-            assert not second.f.closed
-            assert first.f.closed
+            assert not second.handle.closed
+            assert first.handle.closed
         finally:
             finish_second.set()
             await second_task
-    assert second.f.closed
+    assert second.handle.closed
 
 
 @pytest.mark.asyncio
@@ -693,7 +704,7 @@ async def test_failed_upload_preparation_closes_opened_files(tmp_path):
 
     path = tmp_path / "first.txt"
     path.write_text("example")
-    first = FileVar(str(path))
+    first = TrackedFileVar(str(path))
     query = gql(file_upload_mutation_1)
     stream = io.BytesIO(b"owned by the caller")
     query.variable_values = {
@@ -703,7 +714,7 @@ async def test_failed_upload_preparation_closes_opened_files(tmp_path):
     async with Client(transport=transport) as session:
         with pytest.raises(FileNotFoundError):
             await session.execute(query, upload_files=True)
-    assert first.f.closed
+    assert first.handle.closed
     assert not stream.closed
 
 
@@ -724,7 +735,7 @@ async def test_interrupted_upload_closes_every_file(tmp_path, stage, expected):
     close_error = OSError("close failed")
     network_error = OSError("connection lost")
 
-    class BrokenClose(FileVar):
+    class BrokenClose(TrackedFileVar):
         def close_file(self):
             super().close_file()
             raise close_error
@@ -738,8 +749,8 @@ async def test_interrupted_upload_closes_every_file(tmp_path, stage, expected):
 
     path = tmp_path / "upload.txt"
     path.write_text("example")
-    middle = FileVar if stage == "cancel" else BrokenClose
-    files = [FileVar(str(path)), middle(str(path)), FileVar(str(path))]
+    middle = TrackedFileVar if stage == "cancel" else BrokenClose
+    files = [TrackedFileVar(str(path)), middle(str(path)), TrackedFileVar(str(path))]
     if stage == "open":
         files.append(FileVar(str(tmp_path / "missing")))
     query = gql(file_upload_mutation_1)
@@ -751,7 +762,7 @@ async def test_interrupted_upload_closes_every_file(tmp_path, stage, expected):
         with pytest.raises(expected) as raised:
             await session.execute(query, upload_files=True)
 
-    assert all(file.f.closed for file in files[:3])
+    assert all(file.handle.closed for file in files[:3])
     error = raised.value
     if stage == "complete":
         assert error is close_error

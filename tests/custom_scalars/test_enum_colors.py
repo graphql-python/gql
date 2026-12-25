@@ -1,8 +1,10 @@
+from copy import deepcopy
 from enum import Enum
 from typing import Optional
 
 import pytest
 from graphql import (
+    ExecutionResult,
     GraphQLArgument,
     GraphQLEnumType,
     GraphQLField,
@@ -13,7 +15,9 @@ from graphql import (
     GraphQLSchema,
 )
 
-from gql import Client, gql
+from gql import Client, GraphQLRequest, gql
+from gql.transport import Transport
+from gql.transport.local_schema import LocalSchemaTransport
 from gql.utilities import update_schema_enum
 
 
@@ -333,3 +337,53 @@ def test_parse_results_with_operation_type():
 
     assert isinstance(opposite_color, Color)
     assert opposite_color == CYAN
+
+
+batch_query_1 = "query first { opposite(color: CYAN) }"
+batch_query_2 = "query second { all }"
+
+batch_answers = [
+    ExecutionResult(data={"opposite": "RED"}),
+    ExecutionResult(data={"all": ["RED", "BLUE"]}),
+]
+
+batch_expected = [{"opposite": Color.RED}, {"all": [Color.RED, Color.BLUE]}]
+
+
+def test_parse_results_execute_batch_sync():
+    """Each result of a batch should be parsed with its own request."""
+
+    class BatchTransport(Transport):
+        def execute(self, request, *args, **kwargs):
+            raise NotImplementedError
+
+        def execute_batch(self, reqs, *args, **kwargs):
+            return deepcopy(batch_answers)
+
+    client = Client(schema=schema, transport=BatchTransport(), parse_results=True)
+
+    results = client.execute_batch(
+        [GraphQLRequest(batch_query_1), GraphQLRequest(batch_query_2)]
+    )
+
+    assert results == batch_expected
+
+
+@pytest.mark.asyncio
+async def test_parse_results_execute_batch_async():
+    """Each result of a batch should be parsed with its own request."""
+
+    class AsyncBatchTransport(LocalSchemaTransport):
+        async def execute_batch(self, reqs, *args, **kwargs):
+            return deepcopy(batch_answers)
+
+    client = Client(
+        schema=schema, transport=AsyncBatchTransport(schema), parse_results=True
+    )
+
+    async with client as session:
+        results = await session.execute_batch(
+            [GraphQLRequest(batch_query_1), GraphQLRequest(batch_query_2)]
+        )
+
+    assert results == batch_expected
