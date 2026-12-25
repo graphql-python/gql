@@ -5,7 +5,6 @@
 
 import logging
 import re
-import sys
 from abc import ABC, abstractmethod
 from math import isfinite
 from typing import (
@@ -17,6 +16,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Self,
     Set,
     Tuple,
     Union,
@@ -92,11 +92,6 @@ from graphql.pyutils import inspect, is_iterable
 
 from .graphql_request import GraphQLRequest
 from .utils import to_camel_case
-
-if sys.version_info >= (3, 11):
-    from typing import Self  # pragma: no cover
-else:
-    from typing_extensions import Self  # pragma: no cover
 
 log = logging.getLogger(__name__)
 

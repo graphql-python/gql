@@ -1,7 +1,6 @@
 """Utilities to manipulate several python objects."""
 
 import asyncio
-import sys
 from typing import Awaitable, List, Optional, TypeVar
 
 T = TypeVar("T")
@@ -42,36 +41,6 @@ async def wait_for(aw: Awaitable[T], timeout: Optional[float]) -> T:
         # This case does not lose a cancellation on any Python version.
         return await asyncio.wait_for(aw, timeout)
 
-    if sys.version_info >= (3, 11):
-        # Like asyncio.wait_for on Python >= 3.12
-        async with asyncio.timeout(timeout):
-            return await aw
-
-    return await _wait_for_in_task(aw, timeout)  # pragma: no cover
-
-
-async def _wait_for_in_task(aw: Awaitable[T], timeout: float) -> T:
-    """Implementation of wait_for for Python 3.10, which has no asyncio.timeout.
-
-    Run the awaitable in a separate task, like asyncio.wait_for on Python 3.10,
-    but always raise CancelledError if the calling task is cancelled.
-    """
-    task = asyncio.ensure_future(aw)
-
-    try:
-        done, _ = await asyncio.wait({task}, timeout=timeout)
-    except asyncio.CancelledError:
-        task.cancel()
-        await asyncio.wait({task})
-        if not task.cancelled():
-            # Retrieve the exception to avoid an "exception was never retrieved" log
-            task.exception()
-        raise
-
-    if not done:
-        task.cancel()
-        await asyncio.wait({task})
-        if task.cancelled():
-            raise asyncio.TimeoutError()
-
-    return task.result()
+    # Like asyncio.wait_for on Python >= 3.12
+    async with asyncio.timeout(timeout):
+        return await aw

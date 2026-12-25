@@ -7,7 +7,6 @@ install_requires = [
     "yarl>=1.6,<2.0",
     "tenacity>=9.1.2,<10.0",
     "anyio>=3.0,<5",
-    "typing_extensions>=4.0.0; python_version<'3.11'",
 ]
 
 console_scripts = [
@@ -55,8 +54,7 @@ install_httpx2_requires = [
 ]
 
 install_websockets_requires = [
-    "websockets>=14.2,<18; python_version>='3.11'",
-    "websockets>=14.2,<17; python_version<'3.11'",
+    "websockets>=14.2,<18",
 ]
 
 install_botocore_requires = [
@@ -93,7 +91,6 @@ setup(
         "Topic :: Software Development :: Libraries",
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3 :: Only",
-        "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
         "Programming Language :: Python :: 3.13",
