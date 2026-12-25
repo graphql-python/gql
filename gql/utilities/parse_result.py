@@ -62,6 +62,33 @@ def _get_fragment(document, fragment_name):
     raise GraphQLError(f'Fragment "{fragment_name}" not found in document!')
 
 
+def _merge_values(first: Any, second: Any) -> Any:
+    """Merge two parsed values of the same field, which could have been selected
+    multiple times in the query with different sub-fields."""
+
+    if type(first) is dict and type(second) is dict:
+        return _merge_selections((first, second))
+
+    if type(first) is list and type(second) is list and len(first) == len(second):
+        return [_merge_values(a, b) for a, b in zip(first, second)]
+
+    return second
+
+
+def _merge_selections(selections: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Merge the partial results of each selection of a selection set."""
+
+    merged: Dict[str, Any] = {}
+
+    for selection in selections:
+        for name, value in selection.items():
+            if name in merged:
+                value = _merge_values(merged[name], value)
+            merged[name] = value
+
+    return merged
+
+
 class ParseResultVisitor(Visitor):
     def __init__(
         self,
@@ -137,7 +164,7 @@ class ParseResultVisitor(Visitor):
         node: OperationDefinitionNode, *_args: Any
     ) -> Dict[str, Any]:
         selections = cast(List[Dict[str, Any]], node.selection_set)
-        return {k: v for s in selections for k, v in s.items()}
+        return _merge_selections(selections)
 
     @staticmethod
     def leave_selection_set(node: SelectionSetNode, *_args: Any) -> Dict[str, Any]:
@@ -317,7 +344,7 @@ class ParseResultVisitor(Visitor):
 
             partial_results = cast(List[Dict[str, Any]], node.selection_set)
 
-            return_value = {k: v for pr in partial_results for k, v in pr.items()}
+            return_value = _merge_selections(partial_results)
 
         # Go up a level in the result stack
         self.result_stack.pop()
@@ -347,7 +374,7 @@ class ParseResultVisitor(Visitor):
     ) -> Dict[str, Any]:
 
         selections = cast(List[Dict[str, Any]], node.selection_set)
-        return {k: v for s in selections for k, v in s.items()}
+        return _merge_selections(selections)
 
     def leave_fragment_spread(
         self, node: FragmentSpreadNode, *_args: Any
@@ -382,7 +409,7 @@ class ParseResultVisitor(Visitor):
     def leave_inline_fragment(node: InlineFragmentNode, *_args: Any) -> Dict[str, Any]:
 
         selections = cast(List[Dict[str, Any]], node.selection_set)
-        return {k: v for s in selections for k, v in s.items()}
+        return _merge_selections(selections)
 
 
 def parse_result_recursive(
