@@ -1059,3 +1059,32 @@ async def test_reconnecting_no_retry_on_local_errors(step):
     assert transport.events.count("execute") == (0 if step == "serialize" else 1)
 
     await client.close_async()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs", [{"variable_values": {"x": 1}}, {"operation_name": "test"}]
+)
+async def test_removed_execute_arguments(kwargs):
+    """The removed arguments should not be silently ignored"""
+
+    class UnusedTransport(Transport):
+        def execute(self, request, **kwargs):
+            raise AssertionError("not reached")  # pragma: no cover
+
+    query = gql("query test($x: Int) { a(x: $x) }")
+    match = f"The {next(iter(kwargs))} argument .* has been removed"
+
+    with Client(transport=UnusedTransport(), batch_interval=0.01) as sync_session:
+        with pytest.raises(TypeError, match=match):
+            sync_session.execute(query, **kwargs)
+
+    schema = build_schema("type Query { a(x: Int): Int }")
+
+    async with Client(schema=schema) as session:
+        with pytest.raises(TypeError, match=match):
+            await session.execute(query, **kwargs)
+
+        with pytest.raises(TypeError, match=match):
+            async for _ in session.subscribe(query, **kwargs):
+                pass  # pragma: no cover

@@ -4,9 +4,9 @@ import pytest
 
 from gql import __version__
 from gql.cli import (
-    get_execute_args,
     get_introspection_args,
     get_parser,
+    get_request_args,
     get_transport,
     get_transport_args,
     main,
@@ -133,9 +133,9 @@ def test_cli_parse_operation_name(parser):
 
     args = parser.parse_args(["https://your_server.com", "--operation-name", "myop"])
 
-    execute_args = get_execute_args(args)
+    request_args = get_request_args(args)
 
-    assert execute_args == {"operation_name": "myop"}
+    assert request_args == {"operation_name": "myop"}
 
 
 @pytest.mark.parametrize(
@@ -158,11 +158,11 @@ def test_cli_parse_variable_value(parser, param):
 
     args = parser.parse_args(["https://your_server.com", "--variables", *param["args"]])
 
-    execute_args = get_execute_args(args)
+    request_args = get_request_args(args)
 
     expected_variable_values = param["d"]
 
-    assert execute_args == {"variable_values": expected_variable_values}
+    assert request_args == {"variable_values": expected_variable_values}
 
 
 @pytest.mark.parametrize("param", ["nocolon", 'key:"'])
@@ -171,7 +171,7 @@ def test_cli_parse_variable_value_invalid_param(parser, param):
     args = parser.parse_args(["https://your_server.com", "--variables", param])
 
     with pytest.raises(ValueError):
-        get_execute_args(args)
+        get_request_args(args)
 
 
 @pytest.mark.aiohttp

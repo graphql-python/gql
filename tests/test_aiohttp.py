@@ -1278,6 +1278,38 @@ async def test_aiohttp_using_cli(aiohttp_server, monkeypatch, capsys):
 
 
 @pytest.mark.asyncio
+async def test_aiohttp_using_cli_with_variables(aiohttp_server, monkeypatch, capsys):
+    from aiohttp import web
+
+    received = []
+
+    async def handler(request):
+        received.append(await request.json())
+        return web.Response(text=query2_server_answer, content_type="application/json")
+
+    app = web.Application()
+    app.router.add_route("POST", "/", handler)
+    server = await aiohttp_server(app)
+
+    url = str(server.make_url("/"))
+
+    parser = get_parser(with_examples=True)
+    args = parser.parse_args(
+        [url, "--variables", "code:EU", "--operation-name", "getEurope"]
+    )
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(query2_str))
+
+    assert await main(args) == 0
+
+    assert received[0]["variables"] == {"code": "EU"}
+    assert received[0]["operationName"] == "getEurope"
+
+    captured_out = str(capsys.readouterr().out).strip()
+    assert json.loads(captured_out)["continent"]["name"] == "Europe"
+
+
+@pytest.mark.asyncio
 @pytest.mark.script_launch_mode("subprocess")
 async def test_aiohttp_using_cli_ep(
     aiohttp_server, monkeypatch, script_runner, run_sync_test
@@ -1862,45 +1894,6 @@ async def test_aiohttp_deprecation_warning_using_document_node_execute(aiohttp_s
         africa = continents[0]
 
         assert africa["code"] == "AF"
-
-
-@pytest.mark.asyncio
-async def test_aiohttp_deprecation_warning_execute_variable_values(aiohttp_server):
-    from aiohttp import web
-
-    from gql.transport.aiohttp import AIOHTTPTransport
-
-    async def handler(request):
-        return web.Response(text=query2_server_answer, content_type="application/json")
-
-    app = web.Application()
-    app.router.add_route("POST", "/", handler)
-    server = await aiohttp_server(app)
-
-    url = server.make_url("/")
-
-    transport = AIOHTTPTransport(url=url, timeout=10)
-
-    async with Client(transport=transport) as session:
-
-        query = gql(query2_str)
-
-        with pytest.warns(
-            DeprecationWarning,
-            match=(
-                "Using variable_values and operation_name arguments of "
-                "execute and subscribe methods is deprecated"
-            ),
-        ):
-            result = await session.execute(
-                query,
-                variable_values={"code": "EU"},
-                operation_name="getEurope",
-            )
-
-        continent = result["continent"]
-
-        assert continent["name"] == "Europe"
 
 
 @pytest.mark.asyncio
