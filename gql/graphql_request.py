@@ -1,4 +1,3 @@
-import warnings
 from typing import Any, Dict, Optional, Union
 
 from graphql import DocumentNode, GraphQLSchema, Source, parse, print_ast
@@ -91,45 +90,26 @@ class GraphQLRequest:
         return str(self.payload)
 
 
-def support_deprecated_request(
-    request: Union[GraphQLRequest, DocumentNode],
-    kwargs: Dict,
-) -> GraphQLRequest:
-    """This methods is there temporarily to convert the old style of calling
-    execute and subscribe methods with a DocumentNode,
-    variable_values and operation_name arguments.
+def check_request(request: GraphQLRequest, kwargs: Dict[str, Any]) -> None:
+    """Check the arguments of the execute and subscribe methods.
+
+    The old variable_values and operation_name arguments are refused here because
+    the extra arguments are not always received by a transport method which
+    would refuse them (they are ignored if the batching is enabled).
+
+    :raises TypeError: if the request is not a GraphQLRequest or if a removed
+        argument is used.
     """
 
-    if isinstance(request, DocumentNode):
-        warnings.warn(
-            (
-                "Using a DocumentNode is deprecated. Please use a "
-                "GraphQLRequest instead."
-            ),
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        request = GraphQLRequest(request)
-
     if not isinstance(request, GraphQLRequest):
-        raise TypeError("request should be a GraphQLRequest object")
-
-    variable_values = kwargs.pop("variable_values", None)
-    operation_name = kwargs.pop("operation_name", None)
-
-    if variable_values or operation_name:
-        warnings.warn(
-            (
-                "Using variable_values and operation_name arguments of "
-                "execute and subscribe methods is deprecated. Instead, "
-                "please use the variable_values and operation_name properties "
-                "of GraphQLRequest"
-            ),
-            DeprecationWarning,
-            stacklevel=2,
+        raise TypeError(
+            f"request should be a GraphQLRequest object, not {type(request).__name__}. "
+            "Please use gql(...) or GraphQLRequest(...) to create it."
         )
 
-        request.variable_values = variable_values
-        request.operation_name = operation_name
-
-    return request
+    for name in ("variable_values", "operation_name"):
+        if name in kwargs:
+            raise TypeError(
+                f"The {name} argument of the execute and subscribe methods has been "
+                f"removed. Please use the {name} attribute of GraphQLRequest instead."
+            )

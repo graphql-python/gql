@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional
 from graphql import GraphQLError, print_schema
 from yarl import URL
 
-from gql import Client, __version__, gql
+from gql import Client, GraphQLRequest, __version__
 from gql.transport import AsyncTransport
 from gql.transport.exceptions import TransportQueryError
 
@@ -232,9 +232,9 @@ def get_transport_args(args: Namespace) -> Dict[str, Any]:
     return transport_args
 
 
-def get_execute_args(args: Namespace) -> Dict[str, Any]:
-    """Extract extra arguments necessary for the execute or subscribe
-    methods from the parsed command line args
+def get_request_args(args: Namespace) -> Dict[str, Any]:
+    """Extract the arguments necessary to create the GraphQLRequest
+    from the parsed command line args
 
     Extract the operation_name
 
@@ -247,11 +247,11 @@ def get_execute_args(args: Namespace) -> Dict[str, Any]:
     :param args: parsed command line arguments
     """
 
-    execute_args: Dict[str, Any] = {}
+    request_args: Dict[str, Any] = {}
 
     # Parse the operation_name argument
     if args.operation_name is not None:
-        execute_args["operation_name"] = args.operation_name
+        request_args["operation_name"] = args.operation_name
 
     # Parse the variables argument
     if args.variables is not None:
@@ -281,9 +281,9 @@ def get_execute_args(args: Namespace) -> Dict[str, Any]:
             except ValueError:
                 raise ValueError(f"Invalid variable: {var}")
 
-        execute_args["variable_values"] = variables
+        request_args["variable_values"] = variables
 
-    return execute_args
+    return request_args
 
 
 def autodetect_transport(url: URL) -> str:
@@ -475,9 +475,9 @@ async def main(args: Namespace) -> int:
         if transport is None:
             return 1
 
-        # Get extra execute parameters from command line arguments
+        # Get the request parameters from command line arguments
         # (variables, operation_name)
-        execute_args = get_execute_args(args)
+        request_args = get_request_args(args)
 
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -516,7 +516,7 @@ async def main(args: Namespace) -> int:
 
             # Parse query, continue on error
             try:
-                query = gql(query_str)
+                query = GraphQLRequest(query_str, **request_args)
             except GraphQLError as e:
                 print(e, file=sys.stderr)
                 exit_code = 1
@@ -525,12 +525,12 @@ async def main(args: Namespace) -> int:
             # Execute or Subscribe the query depending on transport
             try:
                 try:
-                    async for result in session.subscribe(query, **execute_args):
+                    async for result in session.subscribe(query):
                         print(json.dumps(result))
                 except KeyboardInterrupt:  # pragma: no cover
                     pass
                 except NotImplementedError:
-                    result = await session.execute(query, **execute_args)
+                    result = await session.execute(query)
                     print(json.dumps(result))
             except (GraphQLError, TransportQueryError) as e:
                 print(e, file=sys.stderr)

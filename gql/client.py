@@ -42,7 +42,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from .graphql_request import GraphQLRequest, support_deprecated_request
+from .graphql_request import GraphQLRequest, check_request
 from .transport.async_transport import AsyncTransport
 from .transport.exceptions import (
     TransportClosed,
@@ -1014,9 +1014,7 @@ class SyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        # Still supporting for now old method of providing
-        # variable_values and operation_name
-        request = support_deprecated_request(request, kwargs)
+        check_request(request, kwargs)
 
         # Validate request
         if self.client.schema:
@@ -1417,9 +1415,7 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport subscribe method."""
 
-        # Still supporting for now old method of providing
-        # variable_values and operation_name
-        request = support_deprecated_request(request, kwargs)
+        check_request(request, kwargs)
 
         # Validate request
         if self.client.schema:
@@ -1589,9 +1585,7 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        # Still supporting for now old method of providing
-        # variable_values and operation_name
-        request = support_deprecated_request(request, kwargs)
+        check_request(request, kwargs)
 
         # Validate request
         if self.client.schema:
