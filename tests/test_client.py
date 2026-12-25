@@ -101,6 +101,17 @@ def test_retries_on_transport(execute_mock):
     assert execute_mock.call_count == expected_retries + 1
 
 
+def test_validate_is_deprecated():
+    client = Client(schema="type Query { value(skip: Int!): Int }")
+
+    with pytest.warns(DeprecationWarning, match="Client.validate_request"):
+        client.validate(gql("{ value(skip: 0) }"))
+
+    with pytest.warns(DeprecationWarning, match="Client.validate_request"):
+        with pytest.raises(GraphQLError, match="Cannot query field 'unknown'"):
+            client.validate(gql("{ unknown }"))
+
+
 def test_no_schema_no_transport_exception():
     with pytest.raises(AssertionError) as exc_info:
         Client()

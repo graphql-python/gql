@@ -13,6 +13,9 @@ request. For example, an operation declaring
 omit the key if the operation declares a default, such as ``$skip: Int! = 0``.
 A ``None`` value for a required variable is refused, even with a default.
 
+You can also validate a request locally without sending it, using
+:meth:`Client.validate_request <gql.client.Client.validate_request>`.
+
 You can either provide a schema yourself, or you can request gql to get the schema
 from the backend using `introspection`_.
 

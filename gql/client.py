@@ -172,6 +172,23 @@ class Client:
 
     def validate(self, request: GraphQLRequest) -> None:
         """:meta private:"""
+        warnings.warn(
+            "Client.validate is deprecated. "
+            "Please use Client.validate_request instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.validate_request(request)
+
+    def validate_request(self, request: GraphQLRequest) -> None:
+        """Validate a request locally using the schema of the client.
+
+        With :code:`check_variables=True`, also check that the required variables
+        of the selected operation are provided and not null.
+
+        :param request: the GraphQL request to validate
+        :raises GraphQLError: if the request is not valid
+        """
         assert (
             self.schema
         ), "Cannot validate the document locally, you need to pass a schema."
@@ -180,8 +197,6 @@ class Client:
         if validation_errors:
             raise validation_errors[0]
 
-    def _validate_request(self, request: GraphQLRequest) -> None:
-        self.validate(request)
         if not self.check_variables:
             return
 
@@ -940,7 +955,7 @@ class SyncClientSession:
 
         # Validate request
         if self.client.schema:
-            self.client._validate_request(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1083,7 +1098,7 @@ class SyncClientSession:
 
             if validate_document:
                 for req in requests:
-                    self.client._validate_request(req)
+                    self.client.validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1359,7 +1374,7 @@ class AsyncClientSession:
 
         # Validate request
         if self.client.schema:
-            self.client._validate_request(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1518,7 +1533,7 @@ class AsyncClientSession:
 
         # Validate request
         if self.client.schema:
-            self.client._validate_request(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1663,7 +1678,7 @@ class AsyncClientSession:
 
             if validate_document:
                 for req in requests:
-                    self.client._validate_request(req)
+                    self.client.validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
