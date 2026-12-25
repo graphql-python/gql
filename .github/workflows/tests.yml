@@ -3,7 +3,12 @@ name: Tests
 permissions:
   contents: read
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    # Run every day to detect problems caused by new dependency releases
+    - cron: '23 4 * * *'
 
 jobs:
   build:

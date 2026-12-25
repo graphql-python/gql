@@ -26,7 +26,7 @@ tests_requires = [
 ]
 
 dev_requires = [
-    "black==26.5.1",
+    "black==26.10.1",
     "check-manifest>=0.42,<1",
     "flake8==7.3.0",
     "isort==8.0.1",

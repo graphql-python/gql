@@ -1,3 +1,4 @@
+from graphql import build_schema
 from graphql.type import (
     GraphQLArgument,
     GraphQLField,
@@ -10,6 +11,7 @@ from graphql.type import (
 )
 
 from gql import Client, gql
+from gql.utilities import parse_result
 
 static_result = {
     "edges": [
@@ -93,3 +95,20 @@ def test_parse_results_null_mapping():
 
     query.variable_values = {"count": 2}
     assert client.execute(query) == {"test": static_result}
+
+
+def test_parse_results_null_object_with_nested_fragments():
+    """A fragment spread inside an inline fragment should work for null objects"""
+
+    null_schema = build_schema("""
+        type Item { id: ID }
+        type Query { item: Item }
+        """)
+
+    query = gql("""
+        query { item { ... on Item { ...ItemFields } } }
+        fragment ItemFields on Item { id }
+        """)
+
+    for result in ({"item": None}, {"item": {"id": "1"}}):
+        assert parse_result(null_schema, query.document, result) == result

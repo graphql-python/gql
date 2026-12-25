@@ -24,6 +24,7 @@ async def test_starwars_introspection_args(aiohttp_server):
         },
     ) as session:
 
+        assert session.client.schema is not None
         schema_str = print_schema(session.client.schema)
         print(schema_str)
 
@@ -42,6 +43,7 @@ async def test_starwars_introspection_args(aiohttp_server):
         },
     ) as session:
 
+        assert session.client.schema is not None
         schema_str = print_schema(session.client.schema)
         print(schema_str)
 
@@ -56,6 +58,7 @@ async def test_starwars_introspection_args(aiohttp_server):
         fetch_schema_from_transport=True,
     ) as session:
 
+        assert session.client.schema is not None
         schema_str = print_schema(session.client.schema)
         print(schema_str)
 

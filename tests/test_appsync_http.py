@@ -66,10 +66,12 @@ mutation createMessage($message: String!) {
         execution_result = await session.execute(query, get_execution_result=True)
 
         result = execution_result.data
+        assert result is not None
         message = result["createMessage"]["message"]
 
         assert message == "Hello world!"
 
+        assert execution_result.extensions is not None
         sent_headers = execution_result.extensions["received_headers"]
 
         assert sent_headers["X-Amz-Security-Token"] == "fake-token"

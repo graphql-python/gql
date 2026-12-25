@@ -503,6 +503,32 @@ async def test_phoenix_channel_unsubscribe_error_forcing(server, query_str):
     query = gql(query_str)
     with pytest.raises(TransportProtocolError):
         async with Client(transport=transport) as session:
+            assert isinstance(session.transport, PhoenixChannelWebsocketsTransport)
             async for _result in session.subscribe(query):
                 await session.transport._send_stop_message(2)
                 await asyncio.sleep(10 * MS)
+
+
+async def invalid_ref_server(ws):
+    from .conftest import PhoenixChannelServerHelper
+
+    await PhoenixChannelServerHelper.send_connection_ack(ws)
+    await ws.recv()
+    await ws.send('{"event":"phx_reply","ref":[],"payload":{"status":"ok"}}')
+    await ws.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [invalid_ref_server], indirect=True)
+async def test_phoenix_channel_invalid_ref_does_not_hang(server):
+    from gql.transport.phoenix_channel_websockets import (
+        PhoenixChannelWebsocketsTransport,
+    )
+
+    transport = PhoenixChannelWebsocketsTransport(
+        url=f"ws://{server.hostname}:{server.port}/graphql"
+    )
+
+    async with Client(transport=transport, execute_timeout=2) as session:
+        with pytest.raises(TransportProtocolError):
+            await session.execute(gql("query { hello }"))

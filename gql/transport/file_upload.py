@@ -1,7 +1,8 @@
 import io
 import os
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Type
+from contextlib import ExitStack, contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Type
 
 
 class FileVar:
@@ -21,6 +22,7 @@ class FileVar:
         self.streaming_block_size = streaming_block_size
 
         self._file_opened: bool = False
+        self._file_path: Optional[str] = None
 
     def open_file(
         self,
@@ -39,7 +41,8 @@ class FileVar:
                     # By default we set the filename to the basename
                     # of the opened file
                     self.filename = os.path.basename(self.f)
-                self.f = open(self.f, "rb")
+                self._file_path = self.f
+                self.f = open(self._file_path, "rb")
                 self._file_opened = True
 
     def close_file(self) -> None:
@@ -47,6 +50,12 @@ class FileVar:
             assert isinstance(self.f, io.IOBase)
             self.f.close()
             self._file_opened = False
+
+        if self._file_path is not None:
+            # Restore the path so that the file can be opened again
+            # if the same FileVar is reused (for example for a retry)
+            self.f = self._file_path
+            self._file_path = None
 
     def _make_file_streamer(self) -> None:
         assert isinstance(self.f, str), "streaming option needs a filepath str"
@@ -58,7 +67,8 @@ class FileVar:
                 while chunk := await f.read(self.streaming_block_size):
                     yield chunk
 
-        self.f = file_sender(self.f)
+        self._file_path = self.f
+        self.f = file_sender(self._file_path)
 
 
 def open_files(
@@ -66,21 +76,64 @@ def open_files(
     transport_supports_streaming: bool = False,
 ) -> None:
 
-    for filevar in filevars:
-        filevar.open_file(transport_supports_streaming=transport_supports_streaming)
+    opened: List[FileVar] = []
+    try:
+        for filevar in filevars:
+            filevar.open_file(transport_supports_streaming=transport_supports_streaming)
+            opened.append(filevar)
+    except BaseException as error:
+        close_files(opened, error=error)
+        raise
 
 
-def close_files(filevars: List[FileVar]) -> None:
-    for filevar in filevars:
-        filevar.close_file()
+def close_files(
+    filevars: List[FileVar], *, error: Optional[BaseException] = None
+) -> None:
+    # Attempt every close, even if a previous file could not be closed.
+    try:
+        with ExitStack() as stack:
+            for filevar in filevars:
+                stack.callback(filevar.close_file)
+    except Exception:
+        if error is not None:
+            # Preserve any original transport exception chained as the cause.
+            raise error
+        raise
+
+
+FileUpload = Tuple[Dict, Dict[str, FileVar]]
+
+
+@contextmanager
+def prepare_file_upload(
+    variables: Optional[Dict],
+    file_classes: Tuple[Type[Any], ...],
+    *,
+    enabled: bool,
+    transport_supports_streaming: bool = False,
+) -> Iterator[Optional[FileUpload]]:
+    """Keep files open for one request, including multipart preparation."""
+    if not enabled:
+        yield None
+        return
+
+    assert variables is not None
+    nulled_variables, files = extract_files(variables, file_classes)
+    filevars = list(files.values())
+    open_files(filevars, transport_supports_streaming)
+    try:
+        yield nulled_variables, files
+    except BaseException as error:
+        close_files(filevars, error=error)
+        raise
+    else:
+        close_files(filevars)
 
 
 FILE_UPLOAD_DOCS = "https://gql.readthedocs.io/en/latest/usage/file_upload.html"
 
 
-def extract_files(
-    variables: Dict, file_classes: Tuple[Type[Any], ...]
-) -> Tuple[Dict, Dict[str, FileVar]]:
+def extract_files(variables: Dict, file_classes: Tuple[Type[Any], ...]) -> FileUpload:
     files: Dict[str, FileVar] = {}
 
     def recurse_extract(path, obj):

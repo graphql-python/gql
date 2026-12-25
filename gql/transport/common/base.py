@@ -244,6 +244,17 @@ class SubscriptionTransportBase(AsyncTransport):
                     await self._fail(e, clean_close=False)
                     break
 
+                except Exception as e:
+                    # Unexpected error while parsing an invalid message
+                    # ==> close the transport, or else the listeners would
+                    # wait forever as nothing is reading the messages anymore
+                    protocol_error = TransportProtocolError(
+                        f"Impossible to parse the answer from the server: {e!r}"
+                    )
+                    protocol_error.__cause__ = e
+                    await self._fail(protocol_error, clean_close=False)
+                    break
+
                 await self._handle_answer(answer_type, answer_id, execution_result)
 
         finally:
@@ -398,14 +409,11 @@ class SubscriptionTransportBase(AsyncTransport):
             # if no ACKs are received within the ack_timeout
             try:
                 await self._initialize()
-            except TransportConnectionFailed as e:
-                raise e
-            except (
-                TransportProtocolError,
-                TransportServerError,
-                asyncio.TimeoutError,
-            ) as e:
+            except Exception as e:
+                # Always close the connection here, or else the transport will
+                # stay marked as connected and it will not be possible to retry
                 await self._fail(e, clean_close=False)
+                await self.wait_closed()
                 raise e
 
             # Run the after_init hook of the subclass

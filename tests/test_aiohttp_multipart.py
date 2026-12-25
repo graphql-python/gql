@@ -696,3 +696,57 @@ async def test_aiohttp_multipart_subscribe_extra_args(multipart_server):
             pass
 
     assert custom_header_received
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "boundary, content_type",
+    [
+        ("graphql", 'multipart/mixed;boundary="graphql";subscriptionSpec=1.0'),
+        ("graphql", 'multipart/mixed; boundary=graphql; subscriptionSpec="1.0"'),
+        ("-", 'multipart/mixed; boundary="-"; subscriptionSpec=1.0'),
+        ("a:b", 'multipart/mixed; subscriptionSpec=1.0; boundary="a:b"'),
+    ],
+)
+async def test_aiohttp_multipart_boundary_from_server(
+    multipart_server, boundary, content_type
+):
+    """The server can choose the boundary and quote the content-type parameters."""
+    from gql.transport.aiohttp import AIOHTTPTransport
+
+    parts = [
+        part.replace("--graphql", f"--{boundary}")
+        for part in create_multipart_response([book1, book2])
+    ]
+    server = await multipart_server(parts, content_type=content_type)
+    transport = AIOHTTPTransport(url=server.make_url("/"))
+
+    async with Client(transport=transport) as session:
+        results = [result async for result in session.subscribe(gql(subscription_str))]
+
+    assert results == [{"book": book1}, {"book": book2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "multipart/mixed; subscriptionSpec=1.0",
+        'multipart/mixed; boundary=""; subscriptionSpec=1.0',
+        "multipart/mixed; boundary=graphql",
+        "multipart/mixed; boundary=graphql; subscriptionSpec=2.0",
+    ],
+)
+async def test_aiohttp_multipart_invalid_parameters(multipart_server, content_type):
+    """A boundary and a supported version of the protocol are required."""
+    from gql.transport.aiohttp import AIOHTTPTransport
+
+    server = await multipart_server(
+        create_multipart_response([book1]), content_type=content_type
+    )
+    transport = AIOHTTPTransport(url=server.make_url("/"))
+
+    async with Client(transport=transport) as session:
+        with pytest.raises(TransportProtocolError, match="Unexpected content-type"):
+            async for _ in session.subscribe(gql(subscription_str)):
+                pass
