@@ -409,14 +409,11 @@ class SubscriptionTransportBase(AsyncTransport):
             # if no ACKs are received within the ack_timeout
             try:
                 await self._initialize()
-            except TransportConnectionFailed as e:
-                raise e
-            except (
-                TransportProtocolError,
-                TransportServerError,
-                asyncio.TimeoutError,
-            ) as e:
+            except Exception as e:
+                # Always close the connection here, or else the transport will
+                # stay marked as connected and it will not be possible to retry
                 await self._fail(e, clean_close=False)
+                await self.wait_closed()
                 raise e
 
             # Run the after_init hook of the subclass
