@@ -91,7 +91,7 @@ class Client:
         parse_results: bool = False,
         batch_interval: float = 0,
         batch_max: int = 10,
-        check_variables: bool = False,
+        check_variables: bool = True,
     ):
         """Initialize the client with the given parameters.
 
@@ -112,9 +112,9 @@ class Client:
         :param batch_interval: Time to wait in seconds for batching requests together.
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
-        :param check_variables: With a schema, check that the selected
-            operation's required variables are present and not null before sending
-            the request.
+        :param check_variables: With a schema, check the variable values of the
+            selected operation before sending the request, as the backend would
+            (enabled by default). See :meth:`validate_request`.
         """
 
         if introspection:

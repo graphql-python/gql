@@ -6,9 +6,8 @@ Schema validation
 If a GraphQL schema is provided, gql will validate the queries locally before sending them to the backend.
 If no schema is provided, gql will send the query to the backend without local validation.
 
-With a schema, pass ``check_variables=True`` to ``Client`` to also check
-the variable values of the selected operation before sending the request,
-as the backend would:
+With a schema, gql also checks the variable values of the selected operation
+before sending the request, as the backend would:
 
 - the required variables must be provided and not null. For example, an
   operation declaring ``$skip: Int!`` needs a ``skip`` key in
@@ -20,6 +19,8 @@ as the backend would:
 
 The values are checked after their serialization (see :ref:`custom_scalars`)
 if ``serialize_variables`` is enabled, as they will be sent to the backend.
+
+You can disable this check with ``check_variables=False`` in ``Client``.
 
 You can also validate a request locally without sending it, using
 :meth:`Client.validate_request <gql.client.Client.validate_request>`.
