@@ -77,6 +77,8 @@ class AppSyncWebsocketsTransport(SubscriptionTransportBase):
         self.ack_timeout: Optional[Union[int, float]] = ack_timeout
         self.init_payload: Dict[str, Any] = {}
 
+        self._endpoint_url: str = url
+
         url = self.auth.get_auth_url(url)
 
         # Instanciate a WebSocketAdapter to indicate the use
@@ -100,6 +102,15 @@ class AppSyncWebsocketsTransport(SubscriptionTransportBase):
             WebsocketsTransport.APOLLO_SUBPROTOCOL,
         ]
         self.subprotocol = WebsocketsTransport.APOLLO_SUBPROTOCOL
+
+    async def connect(self) -> None:
+        # The url contains the authentication headers, which are only valid for a
+        # limited time (5 minutes for IAM). They need to be generated again
+        # for every new connection.
+        if not self._connected and not self._connecting:
+            self.adapter.url = self.auth.get_auth_url(self._endpoint_url)
+
+        await super().connect()
 
     def _parse_answer(
         self, answer: str
