@@ -1,5 +1,5 @@
 import pytest
-from graphql import GraphQLError, build_schema, print_ast
+from graphql import GraphQLError, build_schema, print_ast, validate
 
 from gql import Client
 from gql.dsl import DSLFragment, DSLInlineFragment, DSLQuery, DSLSchema, dsl_gql
@@ -193,6 +193,134 @@ def test_select_all_union(ds_union):
       title
       issue
     }
+  }
+}"""
+
+
+schema_with_conflicts = build_schema("""
+type Author {
+  name: String!
+}
+
+type Company {
+  name: String
+}
+
+type Shop {
+  name: String!
+  address: String
+}
+
+type Book {
+  id: ID!
+  title: String
+  rating: Int
+  tags: [String]
+  creator: Author
+  seller: Shop
+  related: Related
+}
+
+type Magazine {
+  id: ID
+  title: String
+  rating: String
+  tags: String
+  creator: Company
+  seller: Author
+  related: Related
+}
+
+type Film {
+  id: ID!
+  title: String
+  rating: String
+  tags: [String]
+  related: Author
+}
+
+union Related = Author | Company
+
+union SearchResult = Book | Magazine | Film
+
+type Query {
+  search: [SearchResult]
+}
+""")
+
+
+def test_select_all_union_with_conflicting_fields():
+    """Fields with the same name but conflicting types in the possible types
+    of a union are selected with an alias, including if only the children conflict.
+    """
+    ds = DSLSchema(schema_with_conflicts)
+
+    query = dsl_gql(
+        DSLQuery(ds.Query.search.select_all(level=3, include_typename=True))
+    )
+
+    assert validate(schema_with_conflicts, query.document) == []
+
+    assert print_ast(query.document) == """{
+  search {
+    ... on Book {
+      id
+      title
+      rating
+      tags
+      creator {
+        name
+        __typename
+      }
+      seller {
+        name
+        address
+        __typename
+      }
+      related {
+        ... on Author {
+          name
+        }
+        ... on Company {
+          name_Company: name
+        }
+        __typename
+      }
+    }
+    ... on Magazine {
+      id_Magazine: id
+      title
+      rating_Magazine: rating
+      tags_Magazine: tags
+      creator_Magazine: creator {
+        name
+        __typename
+      }
+      seller {
+        name
+        __typename
+      }
+      related {
+        ... on Author {
+          name
+        }
+        ... on Company {
+          name_Company: name
+        }
+        __typename
+      }
+    }
+    ... on Film {
+      id
+      title
+      rating_Film: rating
+      tags
+      related {
+        name
+        __typename
+      }
+    }
+    __typename
   }
 }"""
 

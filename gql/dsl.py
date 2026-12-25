@@ -12,6 +12,7 @@ from typing import (
     Any,
     Dict,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -48,10 +49,12 @@ from graphql import (
     GraphQLNamedType,
     GraphQLNonNull,
     GraphQLObjectType,
+    GraphQLOutputType,
     GraphQLScalarType,
     GraphQLSchema,
     GraphQLString,
     GraphQLUnionType,
+    GraphQLWrappingType,
     InlineFragmentNode,
     IntValueNode,
     ListTypeNode,
@@ -64,6 +67,7 @@ from graphql import (
     ObjectValueNode,
     OperationDefinitionNode,
     OperationType,
+    SelectionNode,
     SelectionSetNode,
     StringValueNode,
     TypeNode,
@@ -1339,6 +1343,9 @@ class DSLField(DSLSelectableWithAlias, DSLFieldSelector):
         - Object fields without any selectable children field
           at the last level are not selected.
         - For union types, an inline fragment is selected for each possible type.
+          If a field has a type which conflicts with the field of the same name
+          of a previous possible type, it is selected with an alias made of
+          the field name and the type name (:code:`rating_Magazine`).
         - For interface types, only the fields of the interface are selected.
 
         .. warning::
@@ -1816,6 +1823,70 @@ def dsl_gql(
     return GraphQLRequest(document)
 
 
+_SelectionShape = Tuple[GraphQLOutputType, Tuple[SelectionNode, ...]]
+
+
+def _have_same_shape(first: DSLField, second: DSLField) -> bool:
+    """Check if two fields selected by select_all in different types can be
+    returned with the same name in the response.
+
+    See `SameResponseShape
+    <https://spec.graphql.org/draft/#SameResponseShape()>`_ in the GraphQL spec.
+    """
+
+    def get_children(
+        type_: GraphQLOutputType, selections: Iterable[SelectionNode]
+    ) -> Iterator[Tuple[str, _SelectionShape]]:
+        """Generate the name in the response and the shape of each child field."""
+        for node in selections:
+            if isinstance(node, InlineFragmentNode):
+                # select_all only generates inline fragments for union types
+                assert isinstance(type_, GraphQLUnionType)
+                assert node.type_condition is not None
+                type_name = node.type_condition.name.value
+                possible_type = next(t for t in type_.types if t.name == type_name)
+                yield from get_children(possible_type, node.selection_set.selections)
+            else:
+                assert isinstance(node, FieldNode)
+                if node.name.value == "__typename":
+                    # Always has the same type
+                    continue
+                assert isinstance(type_, (GraphQLObjectType, GraphQLInterfaceType))
+                name = node.alias.value if node.alias else node.name.value
+                children = node.selection_set.selections if node.selection_set else ()
+                yield name, (type_.fields[node.name.value].type, children)
+
+    def same_shape(first: _SelectionShape, second: _SelectionShape) -> bool:
+        first_type, first_selections = first
+        second_type, second_selections = second
+
+        # The lists and non-null wrappers should be identical
+        while is_wrapping_type(first_type) or is_wrapping_type(second_type):
+            if type(first_type) is not type(second_type):
+                return False
+            first_type = cast(GraphQLWrappingType, first_type).of_type
+            second_type = cast(GraphQLWrappingType, second_type).of_type
+
+        if is_leaf_type(first_type) or is_leaf_type(second_type):
+            return first_type is second_type
+
+        # The children fields are merged, so they should also have the same shape
+        first_children: Dict[str, List[_SelectionShape]] = {}
+        for name, shape in get_children(first_type, first_selections):
+            first_children.setdefault(name, []).append(shape)
+
+        return all(
+            same_shape(first_shape, shape)
+            for name, shape in get_children(second_type, second_selections)
+            for first_shape in first_children.get(name, ())
+        )
+
+    return same_shape(
+        (first.field.type, first.selection_set.selections),
+        (second.field.type, second.selection_set.selections),
+    )
+
+
 def _select_all_fields(
     type_: Union[GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType],
     level: int,
@@ -1843,8 +1914,17 @@ def _select_all_fields(
 
         if isinstance(type_, GraphQLUnionType):
             # An inline fragment for each possible type, on the same level
+            fields_by_name: Dict[str, List[DSLField]] = {}
             for possible_type in type_.types:
                 possible_type_fields = select_fields_of_type(possible_type, level)
+                for field in possible_type_fields:
+                    # Fields with the same name in different possible types
+                    # should have the same shape, or else we need an alias
+                    same_name_fields = fields_by_name.setdefault(field.name, [])
+                    if all(_have_same_shape(field, f) for f in same_name_fields):
+                        same_name_fields.append(field)
+                    else:
+                        field.alias(f"{field.name}_{possible_type.name}")
                 if possible_type_fields:
                     selections.append(
                         DSLInlineFragment()
@@ -1862,9 +1942,9 @@ def _select_all_fields(
     def select_fields_of_type(
         type_: Union[GraphQLObjectType, GraphQLInterfaceType],
         level: int,
-    ) -> List[DSLSelectable]:
+    ) -> List[DSLField]:
 
-        selections: List[DSLSelectable] = []
+        selections: List[DSLField] = []
 
         for name, field in type_.fields.items():
 
