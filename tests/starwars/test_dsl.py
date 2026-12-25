@@ -281,9 +281,9 @@ def test_invalid_field_on_type_query(ds):
 
 def test_incompatible_field(ds):
     with pytest.raises(TypeError) as exc_info:
-        ds.Query.hero.select("not_a_DSL_FIELD")
+        ds.Query.hero.select(42)  # type: ignore
     assert (
-        "Fields should be instances of DSLSelectable. Received: <class 'str'>"
+        "Fields should be instances of DSLSelectable. Received: <class 'int'>"
         in str(exc_info.value)
     )
 
@@ -838,9 +838,9 @@ query NestedQueryWithFragment {
 def test_dsl_query_all_fields_should_be_instances_of_DSLField():
     with pytest.raises(
         TypeError,
-        match="Fields should be instances of DSLSelectable. Received: <class 'str'>",
+        match="Fields should be instances of DSLSelectable. Received: <class 'int'>",
     ):
-        DSLQuery("I am a string")  # type: ignore
+        DSLQuery(42)  # type: ignore
 
 
 def test_dsl_query_all_fields_should_correspond_to_the_root_type(ds):
