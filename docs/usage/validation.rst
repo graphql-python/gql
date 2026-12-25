@@ -7,7 +7,7 @@ If a GraphQL schema is provided, gql will validate the queries locally before se
 If no schema is provided, gql will send the query to the backend without local validation.
 
 With a schema, gql also checks the variable values of the selected operation
-before sending the request, as the backend would:
+before sending the request:
 
 - the required variables must be provided and not null. For example, an
   operation declaring ``$skip: Int!`` needs a ``skip`` key in
@@ -15,10 +15,14 @@ before sending the request, as the backend would:
   a default, such as ``$skip: Int! = 0``.
 - the values must match the types of the variables: scalars, enums,
   lists and input objects (no unknown or missing required fields).
-- all the provided variables must be defined by the operation.
+- all the provided variables must be defined by the operation. This is stricter
+  than many backends, which ignore unknown variables, in order to detect typos.
 
 The values are checked after their serialization (see :ref:`custom_scalars`)
-if ``serialize_variables`` is enabled, as they will be sent to the backend.
+if ``serialize_variables`` is enabled, but before their conversion to JSON.
+Python values which are only supported by a custom ``json_serialize`` function
+of the transport (for example a ``Decimal`` for a ``Float`` or a ``UUID`` for an ``ID``)
+are therefore refused: convert them first, or disable the check.
 
 You can disable this check with ``check_variables=False`` in ``Client``.
 

@@ -113,8 +113,8 @@ class Client:
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
         :param check_variables: With a schema, check the variable values of the
-            selected operation before sending the request, as the backend would
-            (enabled by default). See :meth:`validate_request`.
+            selected operation before sending the request (enabled by default).
+            See :meth:`validate_request`.
         """
 
         if introspection:
@@ -191,7 +191,7 @@ class Client:
         the values must match the types of the variables, and all the provided
         variables must be defined by the operation.
 
-        The variable values are checked as they will be sent to the backend,
+        The variable values are checked as provided, before their conversion to JSON,
         so custom scalars and enums should already be serialized.
 
         :param request: the GraphQL request to validate
