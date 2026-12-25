@@ -302,3 +302,85 @@ async def test_http_json_answer_is_not_an_object(
                 client.execute_sync(query)
 
         await run_sync_test(server, test_code)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport_name, streaming",
+    [
+        pytest.param("aiohttp", False, marks=pytest.mark.aiohttp),
+        pytest.param("aiohttp", True, marks=pytest.mark.aiohttp),
+        pytest.param(
+            "requests", False, marks=[pytest.mark.requests, pytest.mark.aiohttp]
+        ),
+        pytest.param("httpx", False, marks=[pytest.mark.httpx, pytest.mark.aiohttp]),
+        pytest.param(
+            "httpx_async", False, marks=[pytest.mark.httpx, pytest.mark.aiohttp]
+        ),
+    ],
+)
+async def test_same_file_used_for_multiple_variables(
+    aiohttp_server, tmp_path, transport_name, streaming
+):
+    """A FileVar used multiple times in the variables should be sent only once"""
+    import json
+
+    from aiohttp import web
+
+    received = {}
+
+    async def handler(request):
+        form = await request.post()
+        for name, field in form.items():
+            is_file = isinstance(field, web.FileField)
+            received[name] = field.file.read() if is_file else field
+        return web.json_response({"data": {"success": True}})
+
+    app = web.Application()
+    app.router.add_post("/", handler)
+    server = await aiohttp_server(app)
+    url = str(server.make_url("/"))
+
+    transport: Any
+    if transport_name == "aiohttp":
+        from gql.transport.aiohttp import AIOHTTPTransport
+
+        transport = AIOHTTPTransport(url=url)
+    elif transport_name == "requests":
+        from gql.transport.requests import RequestsHTTPTransport
+
+        transport = RequestsHTTPTransport(url=url)
+    elif transport_name == "httpx":
+        from gql.transport.httpx import HTTPXTransport
+
+        transport = HTTPXTransport(url=url)
+    else:
+        from gql.transport.httpx import HTTPXAsyncTransport
+
+        transport = HTTPXAsyncTransport(url=url)
+
+    for name in ("same", "other"):
+        (tmp_path / name).write_text(f"{name} content")
+
+    same = FileVar(str(tmp_path / "same"), streaming=streaming)
+    other = FileVar(str(tmp_path / "other"), streaming=streaming)
+
+    query = gql("mutation ($a: Upload!, $b: [Upload!]!) { upload(a: $a, b: $b) }")
+    query.variable_values = {"a": same, "b": [other, same]}
+
+    client = Client(transport=transport)
+
+    if isinstance(transport, AsyncTransport):
+        result = await client.execute_async(query, upload_files=True)
+    else:
+        result = await asyncio.to_thread(client.execute, query, upload_files=True)
+
+    assert result == {"success": True}
+
+    operations = json.loads(received.pop("operations"))
+    assert operations["variables"] == {"a": None, "b": [None, None]}
+    assert json.loads(received.pop("map")) == {
+        "0": ["variables.a", "variables.b.1"],
+        "1": ["variables.b.0"],
+    }
+    assert received == {"0": b"same content", "1": b"other content"}
