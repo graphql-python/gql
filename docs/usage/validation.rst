@@ -11,6 +11,7 @@ that the selected operation has all its required variables before sending the
 request. For example, an operation declaring
 ``$skip: Int!`` needs a ``skip`` key in ``request.variable_values``. You can
 omit the key if the operation declares a default, such as ``$skip: Int! = 0``.
+A ``None`` value for a required variable is refused, even with a default.
 
 You can either provide a schema yourself, or you can request gql to get the schema
 from the backend using `introspection`_.

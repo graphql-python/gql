@@ -114,7 +114,8 @@ class Client:
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
         :param check_required_variables: With a schema, check that the selected
-            operation's required variables are present before sending the request.
+            operation's required variables are present and not null before sending
+            the request.
         """
 
         if introspection:
@@ -192,14 +193,21 @@ class Client:
         if operation is None:
             return
 
-        variable_values = request.variable_values
+        variable_values = request.variable_values or {}
         for definition in operation.variable_definitions or ():
+            if not isinstance(definition.type, NonNullTypeNode):
+                continue
+
             name = definition.variable.name.value
-            if (
-                isinstance(definition.type, NonNullTypeNode)
-                and definition.default_value is None
-                and (variable_values is None or name not in variable_values)
-            ):
+            if name in variable_values:
+                # An explicit null is refused even if there is a default value
+                if variable_values[name] is None:
+                    raise _MissingVariableError(
+                        f"Variable '${name}' of required type "
+                        f"'{print_ast(definition.type)}' must not be null.",
+                        definition,
+                    )
+            elif definition.default_value is None:
                 raise _MissingVariableError(
                     f"Variable '${name}' of required type "
                     f"'{print_ast(definition.type)}' was not provided.",
@@ -1963,7 +1971,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         if retry_connect is True:
             # By default, retry again and again, with maximum 60 seconds
             # between retries
-            self.retry_connect: _Decorator = retry(
+            self.retry_connect = retry(
                 retry=retry_if_exception_type(Exception),
                 wait=wait_exponential(max=60),
             )
@@ -1976,7 +1984,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         self.retry_execute: _Decorator
         if retry_execute is True:
             # Skip retries for transport query errors and missing variables.
-            self.retry_execute: _Decorator = retry(
+            self.retry_execute = retry(
                 retry=retry_if_exception_type(Exception)
                 & retry_unless_exception_type(
                     (TransportQueryError, _MissingVariableError)
