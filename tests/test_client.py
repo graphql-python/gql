@@ -114,7 +114,7 @@ def client_with_mock_transport() -> tuple[Client, mock.Mock]:
     schema = build_schema("type Query { value(skip: Int!): Int }")
     transport = mock.create_autospec(Transport, instance=True)
     client = Client(schema=schema, transport=transport)
-    client.check_required_variables = True
+    client.check_variables = True
     return client, transport
 
 
@@ -186,7 +186,7 @@ def test_execute_batch_validates_variables_for_selected_operation(
 def test_required_variable_check_without_schema():
     transport = mock.create_autospec(Transport, instance=True)
     transport.execute.return_value = ExecutionResult(data={"value": 1})
-    client = Client(transport=transport, check_required_variables=True)
+    client = Client(transport=transport, check_variables=True)
     request = gql("query ($skip: Int!) { value(skip: $skip) }")
 
     assert client.execute(request) == {"value": 1}
@@ -198,7 +198,7 @@ def test_required_variable_check_before_serializing_an_empty_dict():
     client = Client(
         schema="type Query { value(skip: Int!): Int }",
         transport=transport,
-        check_required_variables=True,
+        check_variables=True,
         serialize_variables=True,
     )
     request = GraphQLRequest(

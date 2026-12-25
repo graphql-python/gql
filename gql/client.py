@@ -88,7 +88,7 @@ class Client:
         parse_results: bool = False,
         batch_interval: float = 0,
         batch_max: int = 10,
-        check_required_variables: bool = False,
+        check_variables: bool = False,
     ):
         """Initialize the client with the given parameters.
 
@@ -109,7 +109,7 @@ class Client:
         :param batch_interval: Time to wait in seconds for batching requests together.
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
-        :param check_required_variables: With a schema, check that the selected
+        :param check_variables: With a schema, check that the selected
             operation's required variables are present and not null before sending
             the request.
         """
@@ -164,7 +164,7 @@ class Client:
         self.parse_results = parse_results
         self.batch_interval = batch_interval
         self.batch_max = batch_max
-        self.check_required_variables = check_required_variables
+        self.check_variables = check_variables
 
     @property
     def batching_enabled(self) -> bool:
@@ -182,7 +182,7 @@ class Client:
 
     def _validate_request(self, request: GraphQLRequest) -> None:
         self.validate(request)
-        if not self.check_required_variables:
+        if not self.check_variables:
             return
 
         operation = get_operation_ast(request.document, request.operation_name)

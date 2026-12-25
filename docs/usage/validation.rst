@@ -6,7 +6,7 @@ Schema validation
 If a GraphQL schema is provided, gql will validate the queries locally before sending them to the backend.
 If no schema is provided, gql will send the query to the backend without local validation.
 
-With a schema, pass ``check_required_variables=True`` to ``Client`` to check
+With a schema, pass ``check_variables=True`` to ``Client`` to check
 that the selected operation has all its required variables before sending the
 request. For example, an operation declaring
 ``$skip: Int!`` needs a ``skip`` key in ``request.variable_values``. You can

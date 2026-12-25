@@ -19,7 +19,7 @@ async def test_reconnecting_session_rejects_missing_variable_before_sending():
     client = Client(schema="type Query { row(skip: Int!): Int }", transport=transport)
     session = await client.connect_async(reconnecting=True, retry_connect=False)
     try:
-        client.check_required_variables = True
+        client.check_variables = True
         request = gql("query Rows($skip: Int!) { row(skip: $skip) }")
         with pytest.raises(graphql.GraphQLError, match=r"Variable '\$skip'"):
             await session.execute(request)
@@ -46,7 +46,7 @@ async def test_reconnecting_session_does_not_retry_validation_errors(query, erro
     client = Client(
         schema="type Query { row(skip: Int!): Int }",
         transport=transport,
-        check_required_variables=True,
+        check_variables=True,
     )
     session = await client.connect_async(reconnecting=True, retry_connect=False)
     try:
