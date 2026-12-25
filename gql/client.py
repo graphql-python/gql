@@ -2024,10 +2024,10 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
     async def _connect_once(self) -> None:
         """Connect to the transport.
 
-        On Python < 3.12, asyncio.wait_for can lose a cancellation if the
-        connection fails or succeeds at the same time. If stop_connecting_task
-        was called, raise CancelledError anyway to stop the connection loop,
-        as it is not retried.
+        A transport can lose a cancellation if the connection fails or succeeds
+        at the same time (for example with asyncio.wait_for on Python < 3.12).
+        If stop_connecting_task was called, raise CancelledError anyway to stop
+        the connection loop, as it is not retried.
         """
         try:
             await self.transport.connect()

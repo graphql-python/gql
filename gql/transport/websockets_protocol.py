@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from graphql import ExecutionResult
 
 from ..graphql_request import GraphQLRequest
+from ..utils import wait_for
 from .common.adapters.connection import AdapterConnection
 from .common.base import SubscriptionTransportBase
 from .exceptions import (
@@ -150,7 +151,7 @@ class WebsocketsProtocolTransportBase(SubscriptionTransportBase):
         await self._send(init_message)
 
         # Wait for the connection_ack message or raise a TimeoutError
-        await asyncio.wait_for(self._wait_ack(), self.ack_timeout)
+        await wait_for(self._wait_ack(), self.ack_timeout)
 
     async def _initialize(self):
         await self._send_init_message_and_wait_ack()
@@ -442,7 +443,7 @@ class WebsocketsProtocolTransportBase(SubscriptionTransportBase):
 
                 await self.send_ping()
 
-                await asyncio.wait_for(self.pong_received.wait(), self.pong_timeout)
+                await wait_for(self.pong_received.wait(), self.pong_timeout)
 
                 # Reset for the next iteration
                 self.pong_received.clear()

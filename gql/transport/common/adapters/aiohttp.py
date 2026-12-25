@@ -8,6 +8,7 @@ from aiohttp import BasicAuth, ClientWSTimeout, Fingerprint, WSMsgType
 from aiohttp.typedefs import LooseHeaders, StrOrURL
 from multidict import CIMultiDictProxy
 
+from ....utils import wait_for
 from ...exceptions import TransportConnectionFailed, TransportProtocolError
 from ..aiohttp_closed_event import create_aiohttp_closed_event
 from .connection import AdapterConnection
@@ -235,7 +236,7 @@ class AIOHTTPWebSocketsAdapter(AdapterConnection):
         closed_event = create_aiohttp_closed_event(self.session)
         await self.session.close()
         try:
-            await asyncio.wait_for(closed_event.wait(), self.ssl_close_timeout)
+            await wait_for(closed_event.wait(), self.ssl_close_timeout)
         except asyncio.TimeoutError:
             pass
         finally:
