@@ -62,7 +62,7 @@ def test_issue_447():
 
     q = dsl_gql(sprite, copy_of, DSLQuery(query))
 
-    client.validate(q)
+    client.validate_request(q)
 
     # Creating a tree from the DocumentNode created by dsl_gql
     dsl_tree = node_tree(q.document)

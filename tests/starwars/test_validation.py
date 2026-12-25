@@ -98,7 +98,7 @@ def client(request):
 def validation_errors(client, query):
     query = gql(query)
     try:
-        client.validate(query)
+        client.validate_request(query)
         return False
     except Exception:
         return True
