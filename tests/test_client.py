@@ -494,6 +494,7 @@ async def test_reconnecting_connect_failure_propagates(retry_connect, expected_e
     assert isinstance(client.session, ReconnectingAsyncClientSession)
     assert client.session._connect_task is None
     assert client.session._batch_task.done()
+    assert transport.close_calls == 1
 
 
 @pytest.mark.asyncio
@@ -525,6 +526,65 @@ async def test_reconnecting_connect_cancelled_cleans_up():
     assert isinstance(client.session, ReconnectingAsyncClientSession)
     assert client.session._connect_task is None
     assert client.session._batch_task.done()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_connect_cancelled_with_batch_task_cancelled():
+    """connect_async must not hang if the batch task is cancelled at the same time,
+    as when asyncio.run or a TaskGroup cancels all the remaining tasks."""
+    entered_connect = asyncio.Event()
+
+    class BlockingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            entered_connect.set()
+            await asyncio.Future()
+
+    client = Client(transport=BlockingConnectTransport(), batch_interval=0.01)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    batch_task = client.session._batch_task
+    connecting.cancel()
+    batch_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert batch_task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_lost_cancellation():
+    """close_async() must not hang if the transport connect loses the cancellation,
+    as asyncio.wait_for can do on Python < 3.12 if the connection fails at the
+    same time. The default retry_connect would otherwise retry forever."""
+    entered_connect = asyncio.Event()
+
+    class LosingCancelTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise ConnectionRefusedError("connection failed")
+
+    transport = LosingCancelTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    closing = asyncio.create_task(client.close_async())
+    done, _ = await asyncio.wait({closing, connecting}, timeout=2)
+    assert done == {closing, connecting}, "close_async or connect_async is hanging"
+
+    closing.result()
+    with pytest.raises(TransportClosed):
+        connecting.result()
+    assert transport.connect_calls == 1
 
 
 @pytest.mark.asyncio

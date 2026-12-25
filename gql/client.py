@@ -1836,8 +1836,12 @@ class AsyncClientSession:
         if self.client.batching_enabled:
             self.batch_queue: asyncio.Queue = asyncio.Queue()
             self._batch_task_stop_requested = False
-            self._batch_task_stopped_event = asyncio.Event()
+            stopped_event = asyncio.Event()
+            self._batch_task_stopped_event = stopped_event
             self._batch_task = asyncio.create_task(self._batch_loop())
+            # Also signal the end of the task if it is cancelled or crashed,
+            # so that _batch_cleanup does not wait forever
+            self._batch_task.add_done_callback(lambda _: stopped_event.set())
 
     async def _batch_cleanup(self) -> None:
         """Cleanup the batching task if batching is enabled."""
@@ -1924,6 +1928,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         """
         self.client = client
         self._connect_task: Optional[asyncio.Task[Any]] = None
+        self._stop_requested = False
 
         self._reconnect_request_event = asyncio.Event()
         self._connected_event = asyncio.Event()
@@ -1960,7 +1965,21 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         # Creating the _execute_with_retries and _connect_with_retries  methods
         # using the provided retry decorators
         self._execute_with_retries = self.retry_execute(self._execute_once)
-        self._connect_with_retries = self.retry_connect(self.transport.connect)
+        self._connect_with_retries = self.retry_connect(self._connect_once)
+
+    async def _connect_once(self) -> None:
+        """Connect to the transport.
+
+        On Python < 3.12, asyncio.wait_for can lose a cancellation if the
+        connection fails or succeeds at the same time. If stop_connecting_task
+        was called, raise CancelledError anyway to stop the connection loop,
+        as it is not retried.
+        """
+        try:
+            await self.transport.connect()
+        finally:
+            if self._stop_requested:
+                raise asyncio.CancelledError()
 
     async def _connection_loop(self) -> NoReturn:
         """Coroutine used for the connection task.
@@ -1993,6 +2012,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         if self._connect_task:
             log.warning("connect task already started!")
         else:
+            self._stop_requested = False
             connected_event = asyncio.Event()
             self._connected_event = connected_event
             connect_task = asyncio.ensure_future(self._connection_loop())
@@ -2016,6 +2036,10 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
             if connect_task.done():
                 self._connect_task = None
+                if not connect_task.cancelled():
+                    # The connection failed: close the transport,
+                    # like AsyncClientSession.connect does
+                    await self.transport.close()
                 connect_task.result()
 
     async def stop_connecting_task(self) -> None:
@@ -2023,6 +2047,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         if self._connect_task is not None:
             connect_task = self._connect_task
             self._connect_task = None
+            self._stop_requested = True
             connect_task.cancel()
             await asyncio.wait({connect_task})
             if not connect_task.cancelled():
