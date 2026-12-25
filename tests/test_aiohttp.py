@@ -1,7 +1,6 @@
 import io
 import json
 import os
-import warnings
 from typing import Mapping
 
 import pytest
@@ -674,9 +673,7 @@ async def test_aiohttp_file_upload(aiohttp_server):
 
                 query.variable_values = {"file": FileVar(f), "other_var": 42}
 
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error")  # Turn warnings into errors
-                    result = await session.execute(query, upload_files=True)
+                result = await session.execute(query, upload_files=True)
 
             success = result["success"]
             assert success

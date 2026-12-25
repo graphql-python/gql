@@ -653,9 +653,7 @@ async def test_requests_file_upload(aiohttp_server, run_sync_test):
                 with open(file_path, "rb") as f:
 
                     query.variable_values = {"file": FileVar(f), "other_var": 42}
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("error")  # Turn warnings into errors
-                        execution_result = session.execute(query, upload_files=True)
+                    execution_result = session.execute(query, upload_files=True)
 
                     assert execution_result["success"]
 

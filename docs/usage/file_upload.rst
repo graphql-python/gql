@@ -58,6 +58,8 @@ you can set the :code:`content_type` attribute of :class:`FileVar <gql.FileVar>`
 Setting the uploaded file name
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+By default, the uploaded filename is the name of the file, without its directory.
+
 To modify the uploaded filename, use the :code:`filename` attribute of :class:`FileVar <gql.FileVar>`:
 
 .. code-block:: python
