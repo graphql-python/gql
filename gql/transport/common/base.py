@@ -8,6 +8,7 @@ from typing import Any, AsyncGenerator, Dict, Optional, Tuple, Union
 from graphql import ExecutionResult
 
 from ...graphql_request import GraphQLRequest
+from ...utils import wait_for
 from ..async_transport import AsyncTransport
 from ..exceptions import (
     TransportAlreadyConnected,
@@ -176,7 +177,7 @@ class SubscriptionTransportBase(AsyncTransport):
 
         try:
             while True:
-                await asyncio.wait_for(
+                await wait_for(
                     self._next_keep_alive_message.wait(), self.keep_alive_timeout
                 )
 
@@ -389,7 +390,7 @@ class SubscriptionTransportBase(AsyncTransport):
             # Generate a TimeoutError if taking more than connect_timeout seconds
             # Set the _connecting flag to False after in all cases
             try:
-                await asyncio.wait_for(
+                await wait_for(
                     self.adapter.connect(),
                     self.connect_timeout,
                 )
@@ -462,7 +463,7 @@ class SubscriptionTransportBase(AsyncTransport):
 
         # Wait that there is no more listeners (we received 'complete' for all queries)
         try:
-            await asyncio.wait_for(self._no_more_listeners.wait(), self.close_timeout)
+            await wait_for(self._no_more_listeners.wait(), self.close_timeout)
         except asyncio.TimeoutError:  # pragma: no cover
             log.debug("Timer close_timeout fired")
 
@@ -575,7 +576,7 @@ class SubscriptionTransportBase(AsyncTransport):
         log.debug("wait_close: starting")
 
         try:
-            await asyncio.wait_for(self._wait_closed.wait(), self.close_timeout)
+            await wait_for(self._wait_closed.wait(), self.close_timeout)
         except asyncio.TimeoutError:
             log.warning("Timer close_timeout fired in wait_closed")
 
