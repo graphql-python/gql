@@ -2,33 +2,26 @@ import asyncio
 
 import pytest
 
-from gql.utils import _wait_for_in_task, wait_for
-
-# Test the public function and the Python 3.10 implementation on all Python versions
-implementations = pytest.mark.parametrize(
-    "wait_for_impl", [wait_for, _wait_for_in_task], ids=["wait_for", "in_task"]
-)
+from gql.utils import wait_for
 
 
 @pytest.mark.asyncio
-@implementations
-async def test_wait_for_returns_result(wait_for_impl):
+async def test_wait_for_returns_result():
     async def coro():
         await asyncio.sleep(0)
         return "result"
 
-    assert await wait_for_impl(coro(), 1) == "result"
+    assert await wait_for(coro(), 1) == "result"
 
 
 @pytest.mark.asyncio
-@implementations
-async def test_wait_for_raises_exception(wait_for_impl):
+async def test_wait_for_raises_exception():
     async def coro():
         await asyncio.sleep(0)
         raise ConnectionRefusedError("refused")
 
     with pytest.raises(ConnectionRefusedError, match="refused"):
-        await wait_for_impl(coro(), 1)
+        await wait_for(coro(), 1)
 
 
 @pytest.mark.asyncio
@@ -55,8 +48,7 @@ async def test_wait_for_zero_timeout():
 
 
 @pytest.mark.asyncio
-@implementations
-async def test_wait_for_timeout_cancels_awaitable(wait_for_impl):
+async def test_wait_for_timeout_cancels_awaitable():
     cancelled = False
 
     async def coro():
@@ -68,14 +60,13 @@ async def test_wait_for_timeout_cancels_awaitable(wait_for_impl):
             raise
 
     with pytest.raises(asyncio.TimeoutError):
-        await wait_for_impl(coro(), 0.01)
+        await wait_for(coro(), 0.01)
 
     assert cancelled
 
 
 @pytest.mark.asyncio
-@implementations
-async def test_wait_for_timeout_with_awaitable_ignoring_cancellation(wait_for_impl):
+async def test_wait_for_timeout_with_awaitable_ignoring_cancellation():
     """If the awaitable ignores the cancellation at the timeout, return its result"""
 
     async def coro():
@@ -84,18 +75,17 @@ async def test_wait_for_timeout_with_awaitable_ignoring_cancellation(wait_for_im
         except asyncio.CancelledError:
             return "result"
 
-    assert await wait_for_impl(coro(), 0.01) == "result"
+    assert await wait_for(coro(), 0.01) == "result"
 
 
 @pytest.mark.asyncio
-@implementations
 @pytest.mark.parametrize("outcome", ["result", "exception"])
-async def test_wait_for_does_not_lose_cancellation(wait_for_impl, outcome):
+async def test_wait_for_does_not_lose_cancellation(outcome):
     """The cancellation of the caller must not be lost if the awaitable completes
     at the same time, as asyncio.wait_for does on Python < 3.12."""
     loop = asyncio.get_running_loop()
     inner = loop.create_future()
-    outer = asyncio.create_task(wait_for_impl(inner, 10))
+    outer = asyncio.create_task(wait_for(inner, 10))
     await asyncio.sleep(0)
 
     # The awaitable completes and the caller is cancelled in the same iteration
@@ -110,8 +100,7 @@ async def test_wait_for_does_not_lose_cancellation(wait_for_impl, outcome):
 
 
 @pytest.mark.asyncio
-@implementations
-async def test_wait_for_cancellation_waits_for_awaitable(wait_for_impl):
+async def test_wait_for_cancellation_waits_for_awaitable():
     """If the caller is cancelled, the awaitable is cancelled and has finished
     when CancelledError is raised."""
     entered = asyncio.Event()
@@ -126,7 +115,7 @@ async def test_wait_for_cancellation_waits_for_awaitable(wait_for_impl):
             events.append("cleanup done")
             raise ConnectionError("failed during the cancellation")
 
-    outer = asyncio.create_task(wait_for_impl(coro(), 10))
+    outer = asyncio.create_task(wait_for(coro(), 10))
     await entered.wait()
     outer.cancel()
 

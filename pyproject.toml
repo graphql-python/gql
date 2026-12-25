@@ -1,7 +1,7 @@
 [project]
 name = "gql"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dynamic = ["authors", "classifiers", "dependencies", "description", "entry-points", "keywords", "license", "optional-dependencies", "scripts", "version"]
 
 [build-system]
@@ -22,7 +22,7 @@ check_untyped_defs = true
 disallow_incomplete_defs = true
 
 [tool.black]
-target-version = ["py310"]
+target-version = ["py311"]
 
 [tool.coverage.run]
 patch = ["subprocess"]
