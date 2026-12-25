@@ -13,6 +13,7 @@ from typing import (
     Generator,
     List,
     Literal,
+    NoReturn,
     Optional,
     Tuple,
     TypeVar,
@@ -24,10 +25,14 @@ from typing import (
 from anyio import fail_after
 from graphql import (
     ExecutionResult,
+    GraphQLError,
     GraphQLSchema,
     IntrospectionQuery,
+    NonNullTypeNode,
     build_ast_schema,
+    get_operation_ast,
     parse,
+    print_ast,
     validate,
 )
 from tenacity import (
@@ -83,6 +88,7 @@ class Client:
         parse_results: bool = False,
         batch_interval: float = 0,
         batch_max: int = 10,
+        check_variables: bool = False,
     ):
         """Initialize the client with the given parameters.
 
@@ -103,6 +109,9 @@ class Client:
         :param batch_interval: Time to wait in seconds for batching requests together.
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
+        :param check_variables: With a schema, check that the selected
+            operation's required variables are present and not null before sending
+            the request.
         """
 
         if introspection:
@@ -155,6 +164,7 @@ class Client:
         self.parse_results = parse_results
         self.batch_interval = batch_interval
         self.batch_max = batch_max
+        self.check_variables = check_variables
 
     @property
     def batching_enabled(self) -> bool:
@@ -162,6 +172,23 @@ class Client:
 
     def validate(self, request: GraphQLRequest) -> None:
         """:meta private:"""
+        warnings.warn(
+            "Client.validate is deprecated. "
+            "Please use Client.validate_request instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.validate_request(request)
+
+    def validate_request(self, request: GraphQLRequest) -> None:
+        """Validate a request locally using the schema of the client.
+
+        With :code:`check_variables=True`, also check that the required variables
+        of the selected operation are provided and not null.
+
+        :param request: the GraphQL request to validate
+        :raises GraphQLError: if the request is not valid
+        """
         assert (
             self.schema
         ), "Cannot validate the document locally, you need to pass a schema."
@@ -169,6 +196,34 @@ class Client:
         validation_errors = validate(self.schema, request.document)
         if validation_errors:
             raise validation_errors[0]
+
+        if not self.check_variables:
+            return
+
+        operation = get_operation_ast(request.document, request.operation_name)
+        if operation is None:
+            return
+
+        variable_values = request.variable_values or {}
+        for definition in operation.variable_definitions or ():
+            if not isinstance(definition.type, NonNullTypeNode):
+                continue
+
+            name = definition.variable.name.value
+            if name in variable_values:
+                # An explicit null is refused even if there is a default value
+                if variable_values[name] is None:
+                    raise GraphQLError(
+                        f"Variable '${name}' of required type "
+                        f"'{print_ast(definition.type)}' must not be null.",
+                        definition,
+                    )
+            elif definition.default_value is None:
+                raise GraphQLError(
+                    f"Variable '${name}' of required type "
+                    f"'{print_ast(definition.type)}' was not provided.",
+                    definition,
+                )
 
     def _build_schema_from_introspection(
         self, execution_result: ExecutionResult
@@ -736,11 +791,8 @@ class Client:
                 generator_task = asyncio.ensure_future(
                     async_generator.__anext__(), loop=loop
                 )
-                result: Union[
-                    Dict[str, Any], ExecutionResult
-                ] = loop.run_until_complete(
-                    generator_task
-                )  # type: ignore
+                result = loop.run_until_complete(generator_task)
+                assert isinstance(result, (dict, ExecutionResult))
                 yield result
 
         except StopAsyncIteration:
@@ -757,7 +809,9 @@ class Client:
             # Then reraise the exception
             raise
 
-    async def connect_async(self, reconnecting=False, **kwargs):
+    async def connect_async(
+        self, reconnecting: bool = False, **kwargs: Any
+    ) -> "AsyncClientSession":
         r"""Connect asynchronously with the underlying async transport to
         produce a session.
 
@@ -800,18 +854,19 @@ class Client:
 
         return self.session
 
-    async def close_async(self):
+    async def close_async(self) -> None:
         """Close the async transport and stop the optional reconnecting task."""
+        assert isinstance(self.session, AsyncClientSession)
 
         await self.session.close()
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "AsyncClientSession":
         return await self.connect_async()
 
-    async def __aexit__(self, exc_type, exc, tb):
+    async def __aexit__(self, *args: Any) -> None:
         await self.close_async()
 
-    def connect_sync(self):
+    def connect_sync(self) -> "SyncClientSession":
         r"""Connect synchronously with the underlying sync transport to
         produce a session.
 
@@ -845,7 +900,7 @@ class Client:
 
         return self.session
 
-    def close_sync(self):
+    def close_sync(self) -> None:
         """Close the sync session and the sync transport.
 
         If batching is enabled, this will block until the remaining queries in the
@@ -855,10 +910,10 @@ class Client:
 
         self.session.close()
 
-    def __enter__(self):
+    def __enter__(self) -> "SyncClientSession":
         return self.connect_sync()
 
-    def __exit__(self, *args):
+    def __exit__(self, *args: Any) -> None:
         self.close_sync()
 
 
@@ -898,9 +953,9 @@ class SyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1038,12 +1093,12 @@ class SyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        # Validate document
+        # Validate requests
         if self.client.schema:
 
             if validate_document:
                 for req in requests:
-                    self.client.validate(req)
+                    self.client.validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1063,7 +1118,7 @@ class SyncClientSession:
         # Unserialize the result if requested
         if self.client.schema:
             if parse_result or (parse_result is None and self.client.parse_results):
-                for result in results:
+                for req, result in zip(requests, results):
                     result.data = parse_result_fn(
                         self.client.schema,
                         req.document,
@@ -1228,7 +1283,7 @@ class SyncClientSession:
 
         return future
 
-    def connect(self):
+    def connect(self) -> None:
         """Connect the transport and initialize the batch threading loop if batching
         is enabled."""
 
@@ -1241,7 +1296,7 @@ class SyncClientSession:
 
         self.transport.connect()
 
-    def close(self):
+    def close(self) -> None:
         """Close the transport and cleanup the batching thread if batching is enabled.
 
         Will wait until all the remaining requests in the batch processing queue
@@ -1271,7 +1326,8 @@ class SyncClientSession:
         self.client._build_schema_from_introspection(execution_result)
 
     @property
-    def transport(self):
+    def transport(self) -> Transport:
+        assert isinstance(self.client.transport, Transport)
         return self.client.transport
 
 
@@ -1316,9 +1372,9 @@ class AsyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1475,9 +1531,9 @@ class AsyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1617,12 +1673,12 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport execute_batch method."""
 
-        # Validate document
+        # Validate requests
         if self.client.schema:
 
             if validate_document:
                 for req in requests:
-                    self.client.validate(req)
+                    self.client.validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1642,7 +1698,7 @@ class AsyncClientSession:
         # Unserialize the result if requested
         if self.client.schema:
             if parse_result or (parse_result is None and self.client.parse_results):
-                for result in results:
+                for req, result in zip(requests, results):
                     result.data = parse_result_fn(
                         self.client.schema,
                         req.document,
@@ -1825,7 +1881,7 @@ class AsyncClientSession:
 
         return future
 
-    async def _batch_init(self):
+    async def _batch_init(self) -> None:
         """Initialize the batch task loop if batching is enabled."""
         if self.client.batching_enabled:
             self.batch_queue: asyncio.Queue = asyncio.Queue()
@@ -1833,7 +1889,7 @@ class AsyncClientSession:
             self._batch_task_stopped_event = asyncio.Event()
             self._batch_task = asyncio.create_task(self._batch_loop())
 
-    async def _batch_cleanup(self):
+    async def _batch_cleanup(self) -> None:
         """Cleanup the batching task if batching is enabled."""
         if hasattr(self, "_batch_task_stopped_event"):
             # Send a None in the queue to indicate that the batching task must stop
@@ -1844,7 +1900,7 @@ class AsyncClientSession:
             # Wait for the task to process remaining requests and stop
             await self._batch_task_stopped_event.wait()
 
-    async def connect(self):
+    async def connect(self) -> None:
         """Connect the transport and initialize the batch task loop if batching
         is enabled."""
 
@@ -1856,7 +1912,7 @@ class AsyncClientSession:
             await self.transport.close()
             raise e
 
-    async def close(self):
+    async def close(self) -> None:
         """Close the transport and cleanup the batching task if batching is enabled.
 
         Will wait until all the remaining requests in the batch processing queue
@@ -1881,7 +1937,8 @@ class AsyncClientSession:
         self.client._build_schema_from_introspection(execution_result)
 
     @property
-    def transport(self):
+    def transport(self) -> AsyncTransport:
+        assert isinstance(self.client.transport, AsyncTransport)
         return self.client.transport
 
 
@@ -1916,7 +1973,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
             to provide specific retries parameters for this method.
         """
         self.client = client
-        self._connect_task = None
+        self._connect_task: Optional[asyncio.Task[Any]] = None
 
         self._reconnect_request_event = asyncio.Event()
         self._connected_event = asyncio.Event()
@@ -1937,10 +1994,10 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
         self.retry_execute: _Decorator
         if retry_execute is True:
-            # By default, retry 5 times, except if we receive a TransportQueryError
+            # Don't retry if the server or the local validation refused the request
             self.retry_execute = retry(
                 retry=retry_if_exception_type(Exception)
-                & retry_unless_exception_type(TransportQueryError),
+                & retry_unless_exception_type((TransportQueryError, GraphQLError)),
                 stop=stop_after_attempt(5),
                 wait=wait_exponential(),
             )
@@ -1955,7 +2012,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
         self._execute_with_retries = self.retry_execute(self._execute_once)
         self._connect_with_retries = self.retry_connect(self.transport.connect)
 
-    async def _connection_loop(self):
+    async def _connection_loop(self) -> NoReturn:
         """Coroutine used for the connection task.
 
         - try to connect to the transport with retries
@@ -1977,7 +2034,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
             await self._reconnect_request_event.wait()
             await self.transport.close()
 
-    async def start_connecting_task(self):
+    async def start_connecting_task(self) -> None:
         """Start the task responsible to restart the connection
         of the transport when requested by an event.
         """
@@ -1988,13 +2045,13 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
             await self._connected_event.wait()
 
-    async def stop_connecting_task(self):
+    async def stop_connecting_task(self) -> None:
         """Stop the connecting task."""
         if self._connect_task is not None:
             self._connect_task.cancel()
             self._connect_task = None
 
-    async def connect(self):
+    async def connect(self) -> None:
         """Start the connect task and initialize the batch task loop if batching
         is enabled."""
 
@@ -2002,7 +2059,7 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
         await self.start_connecting_task()
 
-    async def close(self):
+    async def close(self) -> None:
         """Stop the connect task and cleanup the batching task
         if batching is enabled."""
         await self._batch_cleanup()

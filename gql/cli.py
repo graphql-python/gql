@@ -498,6 +498,7 @@ async def main(args: Namespace) -> int:
     ) as session:
 
         if args.print_schema:
+            assert session.client.schema is not None
             schema_str = print_schema(session.client.schema)
             print(schema_str)
 
