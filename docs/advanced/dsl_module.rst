@@ -410,6 +410,13 @@ With :code:`level=2`, the object fields are also selected, with their own leaf f
 - for a union type, an inline fragment is selected for each possible type.
 - for an interface type, only the fields of the interface are selected.
 
+Options:
+
+- :code:`include_deprecated=True` also selects the deprecated fields
+  (not selected by default).
+- :code:`include_typename=True` also selects the :code:`__typename` meta-field
+  in each selection, which is useful to know the type of the results of a union.
+
 The :code:`select_all` method is also available on fragments and inline fragments,
 once their type condition is provided, and can be combined with the :code:`select` method::
 

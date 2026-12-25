@@ -1,15 +1,8 @@
 import pytest
-from graphql import GraphQLError, GraphQLObjectType, build_schema, print_ast
+from graphql import GraphQLError, build_schema, print_ast
 
 from gql import Client
-from gql.dsl import (
-    DSLFragment,
-    DSLInlineFragment,
-    DSLQuery,
-    DSLSchema,
-    dsl_gql,
-    select_all_fields,
-)
+from gql.dsl import DSLFragment, DSLInlineFragment, DSLQuery, DSLSchema, dsl_gql
 
 from .schema import StarWarsSchema
 
@@ -147,6 +140,7 @@ def test_select_all_invalid_level(ds, level):
 schema_with_union = build_schema("""
 type Author {
   name: String!
+  nickname: String @deprecated(reason: "Use name")
   books(first: Int!): [Book!]!
   topBook: Book
 }
@@ -160,6 +154,7 @@ type Book {
 type Magazine {
   title: String!
   issue: Int!
+  publisher: Author @deprecated
 }
 
 type OnlyArguments {
@@ -236,11 +231,93 @@ def test_select_all_no_selectable_field(ds_union):
         ds_union.Query.onlyArguments.select_all()
 
 
-def test_select_all_fields_function():
-    """select_all_fields can be used directly with a GraphQL type"""
-    author_type = schema_with_union.get_type("Author")
-    assert isinstance(author_type, GraphQLObjectType)
+def test_select_all_include_deprecated(ds_union):
+    """Deprecated fields are only selected with include_deprecated=True"""
+    query = dsl_gql(DSLQuery(ds_union.Query.authors.select_all()))
 
-    fields = select_all_fields(author_type)
+    assert print_ast(query.document) == """{
+  authors {
+    name
+  }
+}"""
 
-    assert [print_ast(field.ast_field) for field in fields] == ["name"]
+    query = dsl_gql(
+        DSLQuery(ds_union.Query.search.select_all(level=2, include_deprecated=True))
+    )
+
+    assert print_ast(query.document) == """{
+  search {
+    ... on Book {
+      title
+      author {
+        name
+        nickname
+      }
+    }
+    ... on Magazine {
+      title
+      issue
+      publisher {
+        name
+        nickname
+      }
+    }
+  }
+}"""
+
+
+def test_select_all_include_typename(ds_union):
+    """__typename is added in each selection with include_typename=True"""
+    query = dsl_gql(
+        DSLQuery(ds_union.Query.search.select_all(level=2, include_typename=True))
+    )
+
+    assert print_ast(query.document) == """{
+  search {
+    ... on Book {
+      title
+      author {
+        name
+        __typename
+      }
+    }
+    ... on Magazine {
+      title
+      issue
+    }
+    __typename
+  }
+}"""
+
+
+def test_select_all_fragments_options(ds):
+    """The options are also available for fragments and inline fragments"""
+    fragment = (
+        DSLFragment("HumanFields")
+        .on(ds.Human)
+        .select_all(include_deprecated=True, include_typename=True)
+    )
+    inline_fragment = DSLInlineFragment().on(ds.Droid).select_all(include_typename=True)
+
+    query = dsl_gql(fragment, DSLQuery(ds.Query.hero.select(fragment, inline_fragment)))
+
+    assert print_ast(query.document) == """fragment HumanFields on Human {
+  id
+  name
+  appearsIn
+  homePlanet
+  __typename
+}
+
+{
+  hero {
+    ...HumanFields
+    ... on Droid {
+      id
+      name
+      appearsIn
+      primaryFunction
+      __typename
+    }
+  }
+}"""
