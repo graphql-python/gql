@@ -570,6 +570,11 @@ class SubscriptionTransportBase(AsyncTransport):
         await self._fail(TransportClosed("Transport closed by user"))
         await self.wait_closed()
 
+        if not self._connected and not self._connecting:
+            # Clean the resources of the adapter if the connection failed.
+            # Does nothing if the adapter is already closed.
+            await self.adapter.close()
+
         log.debug("close: done")
 
     async def wait_closed(self) -> None:
