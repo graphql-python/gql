@@ -68,6 +68,9 @@ to the transport).
 There is no retry in case of a :code:`TransportQueryError` exception as it indicates that
 the connection to the backend is working correctly.
 
+There is no retry either in case of a :code:`GraphQLError` exception, raised if the
+local validation of the request failed, as retrying would fail again.
+
 You can change the default execute retry profile by providing your own
 retry decorator (from tenacity) to the :code:`retry_execute` argument.
 

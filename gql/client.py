@@ -55,10 +55,6 @@ from .utils import str_first_element
 log = logging.getLogger(__name__)
 
 
-class _MissingVariableError(GraphQLError):
-    """A required variable was omitted from the request."""
-
-
 class Client:
     """The Client class is the main entrypoint to execute GraphQL requests
     on a GQL transport.
@@ -202,13 +198,13 @@ class Client:
             if name in variable_values:
                 # An explicit null is refused even if there is a default value
                 if variable_values[name] is None:
-                    raise _MissingVariableError(
+                    raise GraphQLError(
                         f"Variable '${name}' of required type "
                         f"'{print_ast(definition.type)}' must not be null.",
                         definition,
                     )
             elif definition.default_value is None:
-                raise _MissingVariableError(
+                raise GraphQLError(
                     f"Variable '${name}' of required type "
                     f"'{print_ast(definition.type)}' was not provided.",
                     definition,
@@ -1983,12 +1979,10 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
         self.retry_execute: _Decorator
         if retry_execute is True:
-            # Skip retries for transport query errors and missing variables.
+            # Don't retry if the server or the local validation refused the request
             self.retry_execute = retry(
                 retry=retry_if_exception_type(Exception)
-                & retry_unless_exception_type(
-                    (TransportQueryError, _MissingVariableError)
-                ),
+                & retry_unless_exception_type((TransportQueryError, GraphQLError)),
                 stop=stop_after_attempt(5),
                 wait=wait_exponential(),
             )
