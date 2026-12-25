@@ -473,11 +473,7 @@ class DSLDirective:
         return self
 
     def __repr__(self) -> str:
-        args_str = ", ".join(
-            f"{arg.name.value}={getattr(arg.value, 'value')}"
-            for arg in (self.ast_directive.arguments or ())
-        )
-        return f"<DSLDirective @{self.name}({args_str})>"
+        return f"<DSLDirective {print_ast(self.ast_directive)}>"
 
 
 class DSLDirectable(ABC):
