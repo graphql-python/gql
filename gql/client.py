@@ -1064,7 +1064,7 @@ class SyncClientSession:
         # Unserialize the result if requested
         if self.client.schema:
             if parse_result or (parse_result is None and self.client.parse_results):
-                for result in results:
+                for req, result in zip(requests, results):
                     result.data = parse_result_fn(
                         self.client.schema,
                         req.document,
@@ -1644,7 +1644,7 @@ class AsyncClientSession:
         # Unserialize the result if requested
         if self.client.schema:
             if parse_result or (parse_result is None and self.client.parse_results):
-                for result in results:
+                for req, result in zip(requests, results):
                     result.data = parse_result_fn(
                         self.client.schema,
                         req.document,
