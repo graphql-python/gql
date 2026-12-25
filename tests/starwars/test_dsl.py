@@ -19,8 +19,10 @@ from graphql import (
 from graphql import __version__ as graphql_version
 from graphql import (
     build_ast_schema,
+    build_schema,
     parse,
     print_ast,
+    validate,
 )
 from graphql.utilities import get_introspection_query
 from packaging import version
@@ -1619,3 +1621,42 @@ def test_directive_location_validation(
         # Should raise GraphQLError for invalid location
         with pytest.raises(GraphQLError, match="Invalid directive location"):
             instance.directives(directive)
+
+
+@pytest.mark.parametrize(
+    "first, second, expected",
+    [
+        ("ID!", "ID", "ID!"),
+        ("ID", "ID", "ID"),
+        ("[ID!]", "[ID]!", "[ID!]!"),
+        ("[[ID]!]", "[[ID!]]", "[[ID!]!]"),
+    ],
+)
+def test_dsl_variable_used_with_different_types(first, second, expected):
+    """The variable should have the strictest type, whatever the order of its uses"""
+    schema = build_schema(f"type Query {{ a(x: {first}): Int b(x: {second}): Int }}")
+    ds = DSLSchema(schema)
+
+    for names in ("ab", "ba"):
+        var = DSLVariableDefinitions()
+        op = DSLQuery(*(getattr(ds.Query, name)(x=var.x) for name in names))
+        op.variable_definitions = var
+        query = dsl_gql(op)
+
+        assert print_ast(query.document).startswith(f"query ($x: {expected})")
+        assert validate(schema, query.document) == []
+
+
+@pytest.mark.parametrize("second", ["String", "[ID]"])
+def test_dsl_variable_used_with_incompatible_types(second):
+    """No type is possible: the last one is used and the validation will fail"""
+    schema = build_schema(f"type Query {{ a(x: ID): Int b(x: {second}): Int }}")
+    ds = DSLSchema(schema)
+
+    var = DSLVariableDefinitions()
+    op = DSLQuery(ds.Query.a(x=var.x), ds.Query.b(x=var.x))
+    op.variable_definitions = var
+    query = dsl_gql(op)
+
+    assert print_ast(query.document).startswith(f"query ($x: {second})")
+    assert len(validate(schema, query.document)) == 1
