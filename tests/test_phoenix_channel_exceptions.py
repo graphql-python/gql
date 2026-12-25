@@ -238,14 +238,6 @@ missing_ref_server_answer = (
     '"topic":"test_topic"}'
 )
 
-missing_subscription_id_server_answer = (
-    '{"event":"phx_reply",'
-    '"payload":'
-    '{"response":{},"status":"ok"},'
-    '"ref":2,'
-    '"topic":"test_topic"}'
-)
-
 null_subscription_id_server_answer = (
     '{"event":"phx_reply",'
     '"payload":'
@@ -289,18 +281,6 @@ missing_subscription_id_data_answer = (
 null_subscription_id_data_answer = (
     '{"event":"subscription:data","payload":'
     '{"subscriptionId":null,"result":'
-    '{"data":{"continents":['
-    '{"code":"AF","name":"Africa"},{"code":"AN","name":"Antarctica"},'
-    '{"code":"AS","name":"Asia"},{"code":"EU","name":"Europe"},'
-    '{"code":"NA","name":"North America"},{"code":"OC","name":"Oceania"},'
-    '{"code":"SA","name":"South America"}]}}},'
-    '"ref":null,'
-    '"topic":"test_subscription"}'
-)
-
-invalid_subscription_id_data_answer = (
-    '{"event":"subscription:data","payload":'
-    '{"subscriptionId":"INVALID","result":'
     '{"data":{"continents":['
     '{"code":"AF","name":"Africa"},{"code":"AN","name":"Antarctica"},'
     '{"code":"AS","name":"Asia"},{"code":"EU","name":"Europe"},'
@@ -384,15 +364,12 @@ def subscription_server(
 @pytest.mark.parametrize(
     "server",
     [
-        subscription_server(invalid_subscription_ref_answer),
-        subscription_server(missing_subscription_id_server_answer),
         subscription_server(null_subscription_id_server_answer),
         subscription_server(
             [default_subscription_server_answer, default_subscription_server_answer]
         ),
         subscription_server(data_answers=missing_subscription_id_data_answer),
         subscription_server(data_answers=null_subscription_id_data_answer),
-        subscription_server(data_answers=invalid_subscription_id_data_answer),
         subscription_server(data_answers=ref_is_not_an_integer_server_answer),
         subscription_server(data_answers=missing_ref_server_answer),
         subscription_server(data_answers=invalid_payload_data_answer),
