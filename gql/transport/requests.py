@@ -34,7 +34,7 @@ from .exceptions import (
     TransportProtocolError,
     TransportServerError,
 )
-from .file_upload import FileVar, close_files, extract_files, open_files
+from .file_upload import FileUpload, FileVar, prepare_file_upload
 
 log = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ class RequestsHTTPTransport(Transport):
         *,
         timeout: Optional[int] = None,
         extra_args: Optional[Dict[str, Any]] = None,
-        upload_files: bool = False,
+        upload: Optional[FileUpload] = None,
     ) -> Dict[str, Any]:
 
         payload: Union[Dict, List]
@@ -162,11 +162,10 @@ class RequestsHTTPTransport(Transport):
             "verify": self.verify,
         }
 
-        if upload_files:
+        if upload is not None:
             assert isinstance(payload, Dict)
-            assert isinstance(request, GraphQLRequest)
             post_args = self._prepare_file_uploads(
-                request=request,
+                upload=upload,
                 payload=payload,
                 post_args=post_args,
             )
@@ -190,27 +189,12 @@ class RequestsHTTPTransport(Transport):
 
     def _prepare_file_uploads(
         self,
-        request: GraphQLRequest,
+        upload: FileUpload,
         *,
         payload: Dict[str, Any],
         post_args: Dict[str, Any],
     ) -> Dict[str, Any]:
-        # If the upload_files flag is set, then we need variable_values
-        assert request.variable_values is not None
-
-        # If we upload files, we will extract the files present in the
-        # variable_values dict and replace them by null values
-        nulled_variable_values, files = extract_files(
-            variables=request.variable_values,
-            file_classes=self.file_classes,
-        )
-
-        # Opening the files using the FileVar parameters
-        open_files(list(files.values()))
-        self.files = files
-
-        # Save the nulled variable values in the payload
-        payload["variables"] = nulled_variable_values
+        payload["variables"], files = upload
 
         # Add the payload to the operations field
         operations_str = self.json_serialize(payload)
@@ -281,23 +265,23 @@ class RequestsHTTPTransport(Transport):
         if not self.session:
             raise TransportClosed("Transport is not connected")
 
-        post_args = self._prepare_request(
-            request,
-            timeout=timeout,
-            extra_args=extra_args,
-            upload_files=upload_files,
-        )
+        with prepare_file_upload(
+            request.variable_values, self.file_classes, enabled=upload_files
+        ) as upload:
+            post_args = self._prepare_request(
+                request,
+                timeout=timeout,
+                extra_args=extra_args,
+                upload=upload,
+            )
 
-        # Using the created session to perform requests
-        try:
-            response = self.session.request(self.method, self.url, **post_args)
-        except Exception as e:
-            raise TransportConnectionFailed(str(e)) from e
-        finally:
-            if upload_files:
-                close_files(list(self.files.values()))
+            # Using the created session to perform requests
+            try:
+                response = self.session.request(self.method, self.url, **post_args)
+            except Exception as e:
+                raise TransportConnectionFailed(str(e)) from e
 
-        return self._prepare_result(response)
+            return self._prepare_result(response)
 
     @staticmethod
     def _raise_transport_server_error_if_status_more_than_400(

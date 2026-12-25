@@ -38,7 +38,7 @@ from .exceptions import (
     TransportProtocolError,
     TransportServerError,
 )
-from .file_upload import FileVar, close_files, extract_files, open_files
+from .file_upload import FileUpload, FileVar, prepare_file_upload
 
 log = logging.getLogger(__name__)
 
@@ -172,7 +172,7 @@ class AIOHTTPTransport(AsyncTransport):
         self,
         request: Union[GraphQLRequest, List[GraphQLRequest]],
         extra_args: Optional[Dict[str, Any]] = None,
-        upload_files: bool = False,
+        upload: Optional[FileUpload] = None,
     ) -> Dict[str, Any]:
 
         payload: Union[Dict, List]
@@ -181,10 +181,9 @@ class AIOHTTPTransport(AsyncTransport):
         else:
             payload = [req.payload for req in request]
 
-        if upload_files:
+        if upload is not None:
             assert isinstance(payload, Dict)
-            assert isinstance(request, GraphQLRequest)
-            post_args = self._prepare_file_uploads(request, payload)
+            post_args = self._prepare_file_uploads(upload, payload)
         else:
             post_args = {"json": payload}
 
@@ -206,26 +205,9 @@ class AIOHTTPTransport(AsyncTransport):
         return post_args
 
     def _prepare_file_uploads(
-        self, request: GraphQLRequest, payload: Dict[str, Any]
+        self, upload: FileUpload, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
-
-        # If the upload_files flag is set, then we need variable_values
-        variable_values = request.variable_values
-        assert variable_values is not None
-
-        # If we upload files, we will extract the files present in the
-        # variable_values dict and replace them by null values
-        nulled_variable_values, files = extract_files(
-            variables=variable_values,
-            file_classes=self.file_classes,
-        )
-
-        # Opening the files using the FileVar parameters
-        open_files(list(files.values()), transport_supports_streaming=True)
-        self.files = files
-
-        # Save the nulled variable values in the payload
-        payload["variables"] = nulled_variable_values
+        payload["variables"], files = upload
 
         # Prepare aiohttp to send multipart-encoded data
         data = aiohttp.FormData()
@@ -374,22 +356,27 @@ class AIOHTTPTransport(AsyncTransport):
         if self.session is None:
             raise TransportClosed("Transport is not connected")
 
-        post_args = self._prepare_request(
-            request,
-            extra_args,
-            upload_files,
-        )
+        with prepare_file_upload(
+            request.variable_values,
+            self.file_classes,
+            enabled=upload_files,
+            transport_supports_streaming=True,
+        ) as upload:
+            post_args = self._prepare_request(
+                request,
+                extra_args,
+                upload,
+            )
 
-        try:
-            async with self.session.post(self.url, ssl=self.ssl, **post_args) as resp:
-                return await self._prepare_result(resp)
-        except TransportError:
-            raise
-        except Exception as e:
-            raise TransportConnectionFailed(str(e)) from e
-        finally:
-            if upload_files:
-                close_files(list(self.files.values()))
+            try:
+                async with self.session.post(
+                    self.url, ssl=self.ssl, **post_args
+                ) as resp:
+                    return await self._prepare_result(resp)
+            except TransportError:
+                raise
+            except Exception as e:
+                raise TransportConnectionFailed(str(e)) from e
 
     async def execute_batch(
         self,

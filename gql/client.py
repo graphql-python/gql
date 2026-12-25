@@ -25,10 +25,14 @@ from typing import (
 from anyio import fail_after
 from graphql import (
     ExecutionResult,
+    GraphQLError,
     GraphQLSchema,
     IntrospectionQuery,
+    NonNullTypeNode,
     build_ast_schema,
+    get_operation_ast,
     parse,
+    print_ast,
     validate,
 )
 from tenacity import (
@@ -88,6 +92,7 @@ class Client:
         parse_results: bool = False,
         batch_interval: float = 0,
         batch_max: int = 10,
+        check_variables: bool = False,
     ):
         """Initialize the client with the given parameters.
 
@@ -108,6 +113,9 @@ class Client:
         :param batch_interval: Time to wait in seconds for batching requests together.
                 Batching is disabled (by default) if 0.
         :param batch_max: Maximum number of requests in a single batch.
+        :param check_variables: With a schema, check that the selected
+            operation's required variables are present and not null before sending
+            the request.
         """
 
         if introspection:
@@ -160,6 +168,7 @@ class Client:
         self.parse_results = parse_results
         self.batch_interval = batch_interval
         self.batch_max = batch_max
+        self.check_variables = check_variables
 
     @property
     def batching_enabled(self) -> bool:
@@ -167,6 +176,23 @@ class Client:
 
     def validate(self, request: GraphQLRequest) -> None:
         """:meta private:"""
+        warnings.warn(
+            "Client.validate is deprecated. "
+            "Please use Client.validate_request instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.validate_request(request)
+
+    def validate_request(self, request: GraphQLRequest) -> None:
+        """Validate a request locally using the schema of the client.
+
+        With :code:`check_variables=True`, also check that the required variables
+        of the selected operation are provided and not null.
+
+        :param request: the GraphQL request to validate
+        :raises GraphQLError: if the request is not valid
+        """
         assert (
             self.schema
         ), "Cannot validate the document locally, you need to pass a schema."
@@ -174,6 +200,34 @@ class Client:
         validation_errors = validate(self.schema, request.document)
         if validation_errors:
             raise validation_errors[0]
+
+        if not self.check_variables:
+            return
+
+        operation = get_operation_ast(request.document, request.operation_name)
+        if operation is None:
+            return
+
+        variable_values = request.variable_values or {}
+        for definition in operation.variable_definitions or ():
+            if not isinstance(definition.type, NonNullTypeNode):
+                continue
+
+            name = definition.variable.name.value
+            if name in variable_values:
+                # An explicit null is refused even if there is a default value
+                if variable_values[name] is None:
+                    raise GraphQLError(
+                        f"Variable '${name}' of required type "
+                        f"'{print_ast(definition.type)}' must not be null.",
+                        definition,
+                    )
+            elif definition.default_value is None:
+                raise GraphQLError(
+                    f"Variable '${name}' of required type "
+                    f"'{print_ast(definition.type)}' was not provided.",
+                    definition,
+                )
 
     def _build_schema_from_introspection(
         self, execution_result: ExecutionResult
@@ -903,9 +957,9 @@ class SyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1043,12 +1097,12 @@ class SyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        # Validate document
+        # Validate requests
         if self.client.schema:
 
             if validate_document:
                 for req in requests:
-                    self.client.validate(req)
+                    self.client.validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1322,9 +1376,9 @@ class AsyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1481,9 +1535,9 @@ class AsyncClientSession:
         # variable_values and operation_name
         request = support_deprecated_request(request, kwargs)
 
-        # Validate document
+        # Validate request
         if self.client.schema:
-            self.client.validate(request)
+            self.client.validate_request(request)
 
             # Parse variable values for custom scalars if requested
             if request.variable_values is not None:
@@ -1623,12 +1677,12 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport execute_batch method."""
 
-        # Validate document
+        # Validate requests
         if self.client.schema:
 
             if validate_document:
                 for req in requests:
-                    self.client.validate(req)
+                    self.client.validate_request(req)
 
             # Parse variable values for custom scalars if requested
             if serialize_variables or (
@@ -1949,10 +2003,10 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
         self.retry_execute: _Decorator
         if retry_execute is True:
-            # By default, retry 5 times, except if we receive a TransportQueryError
+            # Don't retry if the server or the local validation refused the request
             self.retry_execute = retry(
                 retry=retry_if_exception_type(Exception)
-                & retry_unless_exception_type(TransportQueryError),
+                & retry_unless_exception_type((TransportQueryError, GraphQLError)),
                 stop=stop_after_attempt(5),
                 wait=wait_exponential(),
             )
