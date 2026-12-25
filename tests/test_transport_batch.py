@@ -155,6 +155,9 @@ def test_named_query(client):
 
 
 def test_header_query(client):
+    # The cassette was recorded without providing the required $id variable
+    client.check_variables = False
+
     query = gql("""
         query Planet($id: ID!) {
           planet(id: $id) {

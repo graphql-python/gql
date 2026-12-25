@@ -354,6 +354,18 @@ def test_validate_request_checks_variable_values(values_client):
     client.validate_request(GraphQLRequest(values_query, variable_values={"n": 1}))
 
 
+def test_variable_values_checked_by_default():
+    transport = mock.create_autospec(Transport, instance=True)
+    client = Client(schema=values_schema, transport=transport)
+    assert client.check_variables is True
+
+    request = GraphQLRequest(values_query, variable_values={"n": "1"})
+    with pytest.raises(GraphQLError, match=r"Variable '\$n'"):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
 def test_variable_values_not_checked_without_check_variables(values_client):
     client, transport = values_client
     client.check_variables = False
