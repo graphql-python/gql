@@ -15,9 +15,6 @@ from graphql import (
     NonNullTypeNode,
     NullValueNode,
     Undefined,
-)
-from graphql import __version__ as graphql_version
-from graphql import (
     build_ast_schema,
     build_schema,
     parse,
@@ -25,7 +22,6 @@ from graphql import (
     validate,
 )
 from graphql.utilities import get_introspection_query
-from packaging import version
 
 from gql import Client, gql
 from gql.dsl import (
@@ -1033,10 +1029,6 @@ def test_invalid_meta_field_selection(ds):
         ds.Query.hero.select(DSLMetaField("__type"))
 
 
-@pytest.mark.skipif(
-    version.parse(graphql_version) < version.parse("3.3.0rc0"),
-    reason="Requires graphql-core >= 3.3.0rc0",
-)
 @pytest.mark.parametrize("option", [True, False])
 def test_get_introspection_query_ast(option):
 
@@ -1053,38 +1045,17 @@ def test_get_introspection_query_ast(option):
         directive_is_repeatable=option,
         schema_description=option,
         input_value_deprecation=option,
+        type_recursion_level=9,
     )
 
-    try:
-        assert print_ast(gql(introspection_query).document) == print_ast(
-            dsl_introspection_query
-        )
-        assert node_tree(dsl_introspection_query) == node_tree(
-            gql(print_ast(dsl_introspection_query)).document
-        )
-    except AssertionError:
-
-        # From graphql-core version 3.3.0a7, there is two more type recursion levels
-        dsl_introspection_query = get_introspection_query_ast(
-            descriptions=option,
-            specified_by_url=option,
-            directive_is_repeatable=option,
-            schema_description=option,
-            input_value_deprecation=option,
-            type_recursion_level=9,
-        )
-        assert print_ast(gql(introspection_query).document) == print_ast(
-            dsl_introspection_query
-        )
-        assert node_tree(dsl_introspection_query) == node_tree(
-            gql(print_ast(dsl_introspection_query)).document
-        )
+    assert print_ast(gql(introspection_query).document) == print_ast(
+        dsl_introspection_query
+    )
+    assert node_tree(dsl_introspection_query) == node_tree(
+        gql(print_ast(dsl_introspection_query)).document
+    )
 
 
-@pytest.mark.skipif(
-    version.parse(graphql_version) < version.parse("3.3.0rc0"),
-    reason="Requires graphql-core >= 3.3.0rc0",
-)
 @pytest.mark.parametrize("option", [True, False])
 def test_get_introspection_query_ast_is_one_of(option):
 
@@ -1092,17 +1063,10 @@ def test_get_introspection_query_ast_is_one_of(option):
         gql(
             get_introspection_query(
                 input_value_deprecation=option,
+                one_of=option,
             )
         ).document
     )
-
-    # Because the option does not exist yet in graphql-core,
-    # we add it manually here for now
-    if option:
-        introspection_query = introspection_query.replace(
-            "fields",
-            "isOneOf\n  fields",
-        )
 
     dsl_introspection_query = get_introspection_query_ast(
         input_value_deprecation=option,
@@ -1111,18 +1075,6 @@ def test_get_introspection_query_ast_is_one_of(option):
     )
 
     assert introspection_query == print_ast(dsl_introspection_query)
-
-
-@pytest.mark.skipif(
-    version.parse(graphql_version) >= version.parse("3.3.0a7"),
-    reason="Test only for older graphql-core versions < 3.3.0a7",
-)
-def test_get_introspection_query_ast_is_one_of_not_implemented_yet():
-
-    with pytest.raises(NotImplementedError):
-        get_introspection_query_ast(
-            input_object_one_of=True,
-        )
 
 
 def test_typename_aliased(ds):
@@ -1154,83 +1106,6 @@ def test_node_tree_with_loc(ds):
     document = gql(query).document
 
     node_tree_result = """
-DocumentNode
-  definitions:
-    OperationDefinitionNode
-      directives:
-        None
-      loc:
-        Location
-          <Location 0:43>
-      name:
-        NameNode
-          loc:
-            Location
-              <Location 6:17>
-          value:
-            'GetHeroName'
-      operation:
-        <OperationType.QUERY: 'query'>
-      selection_set:
-        SelectionSetNode
-          loc:
-            Location
-              <Location 18:43>
-          selections:
-            FieldNode
-              alias:
-                None
-              arguments:
-                None
-              directives:
-                None
-              loc:
-                Location
-                  <Location 22:41>
-              name:
-                NameNode
-                  loc:
-                    Location
-                      <Location 22:26>
-                  value:
-                    'hero'
-              nullability_assertion:
-                None
-              selection_set:
-                SelectionSetNode
-                  loc:
-                    Location
-                      <Location 27:41>
-                  selections:
-                    FieldNode
-                      alias:
-                        None
-                      arguments:
-                        None
-                      directives:
-                        None
-                      loc:
-                        Location
-                          <Location 33:37>
-                      name:
-                        NameNode
-                          loc:
-                            Location
-                              <Location 33:37>
-                          value:
-                            'name'
-                      nullability_assertion:
-                        None
-                      selection_set:
-                        None
-      variable_definitions:
-        None
-  loc:
-    Location
-      <Location 0:43>
-""".strip()
-
-    node_tree_result_stable = """
 DocumentNode
   definitions:
     OperationDefinitionNode
@@ -1305,11 +1180,7 @@ DocumentNode
 
     print(node_tree(document, ignore_loc=False))
 
-    try:
-        assert node_tree(document, ignore_loc=False) == node_tree_result
-    except AssertionError:
-        # graphql-core version 3.2.3
-        assert node_tree(document, ignore_loc=False) == node_tree_result_stable
+    assert node_tree(document, ignore_loc=False) == node_tree_result
 
 
 def test_legacy_fragment_with_variables(ds):

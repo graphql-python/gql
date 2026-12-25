@@ -88,9 +88,6 @@ def node_tree(
         # We are ignoring block attributes by default (in StringValueNode)
         ignored_keys.append("block")
 
-    # Ignore new field added in graphql-core 3.3.0a12 to keep output compatible
-    ignored_keys.append("nullability_assertion")
-
     # Ignore description field which was added to OperationDefinitionNode
     # in graphql-core 3.3.0b0
     ignored_keys.append("description")

@@ -1,4 +1,4 @@
-import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
 from graphql import ExecutionResult, GraphQLError, subscribe
@@ -19,14 +19,6 @@ subscription_str = """
 """
 
 
-async def await_if_coroutine(obj):
-    """Function to make tests work for graphql-core versions before and after 3.3.0a3"""
-    if asyncio.iscoroutine(obj):
-        return await obj
-
-    return obj
-
-
 @pytest.mark.asyncio
 async def test_subscription_support():
     # reset review data for this test
@@ -40,11 +32,10 @@ async def test_subscription_support():
     params = {"ep": "JEDI"}
     expected = [{**review, "episode": "JEDI"} for review in reviews[6]]
 
-    ai = await await_if_coroutine(
-        subscribe(StarWarsSchema, subs.document, variable_values=params)
-    )
+    ai = subscribe(StarWarsSchema, subs.document, variable_values=params)
+    assert isinstance(ai, AsyncIterator)
 
-    result = [result.data["reviewAdded"] async for result in ai]
+    result = [result.data["reviewAdded"] async for result in ai if result.data]
 
     assert result == expected
 
@@ -65,9 +56,7 @@ async def test_subscription_support_using_client():
     async with Client(schema=StarWarsSchema) as session:
         results = [
             result["reviewAdded"]
-            async for result in await await_if_coroutine(
-                session.subscribe(subs, parse_result=False)
-            )
+            async for result in session.subscribe(subs, parse_result=False)
         ]
 
     assert results == expected
@@ -90,12 +79,7 @@ async def test_subscription_support_using_client_invalid_field():
     async with Client(schema=StarWarsSchema) as session:
 
         # We subscribe directly from the transport to avoid local validation
-        results = [
-            result
-            async for result in await await_if_coroutine(
-                session.transport.subscribe(subs)
-            )
-        ]
+        results = [result async for result in session.transport.subscribe(subs)]
 
     assert len(results) == 1
     result = results[0]
