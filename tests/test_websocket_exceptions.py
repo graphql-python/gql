@@ -423,6 +423,15 @@ async def test_websocket_using_cli_invalid_query(server, monkeypatch, capsys):
         ("graphql-transport-ws", "[" * 100000),
         ("graphql-ws", "[]"),
     ],
+    # Explicit ids: the deeply nested message would make the test id longer
+    # than the maximum length of an environment variable on Windows
+    ids=[
+        "list",
+        "null",
+        "error-empty-payload",
+        "deeply-nested",
+        "graphql-ws-list",
+    ],
 )
 async def test_websocket_invalid_message_does_not_hang(subprotocol, message):
     """An invalid message should raise an error instead of waiting forever"""
