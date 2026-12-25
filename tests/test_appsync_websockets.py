@@ -699,6 +699,7 @@ async def test_appsync_subscription_variable_values_and_operation_name(server):
         ):
 
             result = execution_result.data
+            assert result is not None
             message = result["onCreateMessage"]["message"]
             print(f"Message received: '{message}'")
 
@@ -706,8 +707,40 @@ async def test_appsync_subscription_variable_values_and_operation_name(server):
 
             print(f"extensions received: {execution_result.extensions}")
 
+            assert execution_result.extensions is not None
             assert execution_result.extensions["operation_name"] == "onCreateMessage"
             variables = execution_result.extensions["variables"]
             assert variables["key1"] == "val1"
 
     assert expected_messages == received_messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [realtime_appsync_server], indirect=True)
+async def test_appsync_auth_url_generated_for_each_connection(server):
+    """The headers in the url can expire: a new url is needed when reconnecting"""
+
+    from gql.transport.appsync_auth import AppSyncApiKeyAuthentication
+    from gql.transport.appsync_websockets import AppSyncWebsocketsTransport
+
+    url = f"ws://{server.hostname}:{server.port}/graphql"
+
+    class ExpiringAuthentication(AppSyncApiKeyAuthentication):
+        counter = 0
+
+        def get_headers(self, data=None, headers=None):
+            self.counter += 1
+            return {**super().get_headers(data, headers), "x-date": str(self.counter)}
+
+    auth = ExpiringAuthentication(host=server.hostname, api_key=DUMMY_API_KEY)
+    transport = AppSyncWebsocketsTransport(url=url, auth=auth)
+
+    urls = []
+
+    for _ in range(2):
+        await transport.connect()
+        urls.append(transport.url)
+        await transport.close()
+
+    assert urls[0] != urls[1]
+    assert all(u.startswith(f"{url}?header=") and u.count("?") == 1 for u in urls)

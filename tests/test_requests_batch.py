@@ -575,6 +575,7 @@ async def test_requests_query_with_extensions(aiohttp_server, run_sync_test):
 
             execution_results = session.execute_batch(query, get_execution_result=True)
 
+            assert execution_results[0].extensions is not None
             assert execution_results[0].extensions["key1"] == "val1"
 
     await run_sync_test(server, test_code)

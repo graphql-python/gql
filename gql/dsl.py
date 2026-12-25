@@ -76,11 +76,12 @@ from graphql import (
     is_leaf_type,
     is_list_type,
     is_non_null_type,
+    is_required_input_field,
     is_wrapping_type,
     print_ast,
     specified_directives,
 )
-from graphql.pyutils import inspect
+from graphql.pyutils import inspect, is_iterable
 
 from .graphql_request import GraphQLRequest
 from .utils import to_camel_case
@@ -155,9 +156,8 @@ def ast_from_value(value: Any, type_: GraphQLInputType) -> Optional[ValueNode]:
 
     Produce a GraphQL Value AST given a Python object.
 
-    :raises graphql.error.GraphQLError:
-        instead of returning None if we receive an Undefined
-        of if we receive a Null value for a Non-Null type.
+    :raises graphql.error.GraphQLError: if the value is Undefined, null for a
+        Non-Null type, or an invalid input object.
     """
     if isinstance(value, DSLVariable):
         return value.set_type(type_).ast_variable_name
@@ -185,7 +185,12 @@ def ast_from_value(value: Any, type_: GraphQLInputType) -> Optional[ValueNode]:
     if is_list_type(type_):
         type_ = cast(GraphQLList, type_)
         item_type = type_.of_type
-        if isinstance(value, Iterable) and not isinstance(value, str):
+        if is_input_object_type(get_named_type(item_type)):
+            # Older graphql-core releases count memoryview as an input list.
+            is_list_value = is_iterable(value) and not isinstance(value, memoryview)
+        else:
+            is_list_value = isinstance(value, Iterable) and not isinstance(value, str)
+        if is_list_value:
             maybe_value_nodes = (ast_from_value(item, item_type) for item in value)
             value_nodes = tuple(node for node in maybe_value_nodes if node)
             return ListValueNode(values=value_nodes)
@@ -194,12 +199,27 @@ def ast_from_value(value: Any, type_: GraphQLInputType) -> Optional[ValueNode]:
     # Populate the fields of the input object by creating ASTs from each value in the
     # Python dict according to the fields in the input type.
     if is_input_object_type(type_):
-        if value is None or not isinstance(value, Mapping):
-            return None
+        if not isinstance(value, Mapping):
+            raise GraphQLError(
+                f"Expected value of type '{type_}' to be an object, "
+                f"found: {inspect(value)}."
+            )
         type_ = cast(GraphQLInputObjectType, type_)
+        fields = type_.fields
+        for name in value:
+            if name not in fields:
+                raise GraphQLError(
+                    f"Field {inspect(name)} is not defined by type '{type_}'."
+                )
+        for field_name, field in fields.items():
+            if field_name not in value and is_required_input_field(field):
+                raise GraphQLError(
+                    f"Field '{type_}.{field_name}' of required type '{field.type}' "
+                    "was not provided."
+                )
         field_items = (
             (field_name, ast_from_value(value[field_name], field.type))
-            for field_name, field in type_.fields.items()
+            for field_name, field in fields.items()
             if field_name in value
         )
         field_nodes = tuple(

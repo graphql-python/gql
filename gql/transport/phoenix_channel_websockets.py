@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 from graphql import ExecutionResult, print_ast
 
 from ..graphql_request import GraphQLRequest
+from ..utils import wait_for
 from .common.adapters.websockets import WebSocketsAdapter
 from .common.base import SubscriptionTransportBase
 from .exceptions import (
@@ -102,7 +103,7 @@ class PhoenixChannelWebsocketsTransport(SubscriptionTransportBase):
         await self._send(init_message)
 
         # Wait for the connection_ack message or raise a TimeoutError
-        init_answer = await asyncio.wait_for(self._receive(), self.ack_timeout)
+        init_answer = await wait_for(self._receive(), self.ack_timeout)
 
         answer_type, answer_id, execution_result = self._parse_answer(init_answer)
 

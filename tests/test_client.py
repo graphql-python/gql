@@ -1,14 +1,17 @@
+import asyncio
 import os
 from contextlib import suppress
-from typing import Any
+from typing import Any, AsyncGenerator
 from unittest import mock
 
 import pytest
-from graphql import ExecutionResult, build_ast_schema, parse
+from graphql import ExecutionResult, GraphQLError, build_ast_schema, build_schema, parse
+from tenacity import RetryError, retry, stop_after_attempt
 
 from gql import Client, GraphQLRequest, gql
-from gql.transport import Transport
-from gql.transport.exceptions import TransportQueryError
+from gql.client import ReconnectingAsyncClientSession
+from gql.transport import AsyncTransport, Transport
+from gql.transport.exceptions import TransportClosed, TransportQueryError
 
 with suppress(ModuleNotFoundError):
     from urllib3.exceptions import NewConnectionError
@@ -101,12 +104,295 @@ def test_retries_on_transport(execute_mock):
     assert execute_mock.call_count == expected_retries + 1
 
 
+def test_validate_is_deprecated():
+    client = Client(schema="type Query { value(skip: Int!): Int }")
+
+    with pytest.warns(DeprecationWarning, match="Client.validate_request"):
+        client.validate(gql("{ value(skip: 0) }"))
+
+    with pytest.warns(DeprecationWarning, match="Client.validate_request"):
+        with pytest.raises(GraphQLError, match="Cannot query field 'unknown'"):
+            client.validate(gql("{ unknown }"))
+
+
 def test_no_schema_no_transport_exception():
     with pytest.raises(AssertionError) as exc_info:
         Client()
     assert "You need to provide either a transport or a schema to the Client." in str(
         exc_info.value
     )
+
+
+@pytest.fixture
+def client_with_mock_transport() -> tuple[Client, mock.Mock]:
+    schema = build_schema("type Query { value(skip: Int!): Int }")
+    transport = mock.create_autospec(Transport, instance=True)
+    client = Client(schema=schema, transport=transport)
+    client.check_variables = True
+    return client, transport
+
+
+def test_execute_rejects_missing_required_variable(client_with_mock_transport):
+    client, transport = client_with_mock_transport
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    request = gql("query ($skip: Int!) { value(skip: $skip) }")
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*provided"):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "variable_definition",
+    ["$skip: Int!", "$skip: Int! = 1"],
+    ids=["no-default", "default"],
+)
+def test_execute_rejects_null_required_variable(
+    client_with_mock_transport, variable_definition
+):
+    client, transport = client_with_mock_transport
+    request = GraphQLRequest(
+        f"query ({variable_definition}) {{ value(skip: $skip) }}",
+        variable_values={"skip": None},
+    )
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*(null|None)"):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "variable_values", [None, {"skip": None}], ids=["missing", "null"]
+)
+def test_execute_accepts_missing_or_null_optional_variable(variable_values):
+    transport = mock.create_autospec(Transport, instance=True)
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    client = Client(
+        schema="type Query { value(skip: Int): Int }",
+        transport=transport,
+        check_variables=True,
+    )
+    request = GraphQLRequest(
+        "query ($skip: Int) { value(skip: $skip) }",
+        variable_values=variable_values,
+    )
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+def test_execute_batch_rejects_missing_required_variable(client_with_mock_transport):
+    client, transport = client_with_mock_transport
+    transport.execute_batch.return_value = [ExecutionResult(data={"value": 1})] * 2
+    request = gql("query ($skip: Int!) { value(skip: $skip) }")
+    valid_request = gql("{ value(skip: 0) }")
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*provided"):
+        client.execute_batch([valid_request, request])
+
+    transport.execute_batch.assert_not_called()
+
+
+def test_execute_batch_validates_variables_for_selected_operation(
+    client_with_mock_transport,
+):
+    client, transport = client_with_mock_transport
+    transport.execute_batch.return_value = [
+        ExecutionResult(data={"value": 1}),
+        ExecutionResult(data={"value": 0}),
+    ]
+    document = gql("""
+        query WithValue($skip: Int!) { value(skip: $skip) }
+        query WithDefault($skip: Int! = 1) { value(skip: $skip) }
+        """)
+    with_default = GraphQLRequest(document, operation_name="WithDefault")
+    with_value = GraphQLRequest(
+        document, operation_name="WithValue", variable_values={"skip": 0}
+    )
+    requests = [with_default, with_value]
+
+    assert client.execute_batch(requests) == [{"value": 1}, {"value": 0}]
+    transport.execute_batch.assert_called_once_with(requests)
+
+
+def test_required_variable_check_without_schema():
+    transport = mock.create_autospec(Transport, instance=True)
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    client = Client(transport=transport, check_variables=True)
+    request = gql("query ($skip: Int!) { value(skip: $skip) }")
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+def test_required_variable_check_before_serializing_an_empty_dict():
+    transport = mock.create_autospec(Transport, instance=True)
+    client = Client(
+        schema="type Query { value(skip: Int!): Int }",
+        transport=transport,
+        check_variables=True,
+        serialize_variables=True,
+    )
+    request = GraphQLRequest(
+        "query ($skip: Int!) { value(skip: $skip) }", variable_values={}
+    )
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$skip'.*Int!.*provided"):
+        client.execute(request)
+    transport.execute.assert_not_called()
+
+
+values_schema = """
+enum Color { RED GREEN }
+input Filter { name: String!, color: Color, tags: [String!] }
+type Query { value(n: Int!, filter: Filter, colors: [Color!]): Int }
+"""
+
+values_query = """
+query ($n: Int!, $filter: Filter, $colors: [Color!]) {
+  value(n: $n, filter: $filter, colors: $colors)
+}
+"""
+
+
+@pytest.fixture
+def values_client() -> tuple[Client, mock.Mock]:
+    transport = mock.create_autospec(Transport, instance=True)
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    transport.execute_batch.return_value = [ExecutionResult(data={"value": 1})] * 2
+    client = Client(schema=values_schema, transport=transport, check_variables=True)
+    return client, transport
+
+
+@pytest.mark.parametrize(
+    "variable_values, error",
+    [
+        ({"n": "1"}, r"Variable '\$n'.*Int cannot represent non-integer value: '1'"),
+        ({"n": 1.5}, r"Variable '\$n'.*Int cannot represent non-integer value: 1.5"),
+        ({"n": 1, "colors": ["BLUE"]}, r"Value 'BLUE' does not exist in 'Color' enum"),
+        (
+            {"n": 1, "filter": {"name": "a", "nmae": "b"}},
+            r"Variable '\$filter'.*'nmae'",
+        ),
+        (
+            {"n": 1, "filter": {"color": "RED"}},
+            r"Variable '\$filter'.*'name'",
+        ),
+        (
+            {"n": 1, "filter": {"name": "a", "tags": ["t", 3]}},
+            r"Variable '\$filter'.*tags\[1\]",
+        ),
+    ],
+    ids=[
+        "string-for-int",
+        "float-for-int",
+        "unknown-enum-value",
+        "unknown-input-field",
+        "missing-input-field",
+        "invalid-list-item",
+    ],
+)
+def test_execute_rejects_invalid_variable_value(values_client, variable_values, error):
+    client, transport = values_client
+    request = GraphQLRequest(values_query, variable_values=variable_values)
+
+    with pytest.raises(GraphQLError, match=error):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("serialize_variables", [False, True])
+def test_execute_rejects_undefined_variable(values_client, serialize_variables):
+    """A provided variable which is not defined by the operation is refused,
+    even if the serialization of the variable values would ignore it."""
+    client, transport = values_client
+    request = GraphQLRequest(values_query, variable_values={"n": 1, "colours": []})
+
+    with pytest.raises(
+        GraphQLError, match=r"Variable '\$colours' was provided but is not defined"
+    ):
+        client.execute(request, serialize_variables=serialize_variables)
+
+    transport.execute.assert_not_called()
+
+
+def test_execute_accepts_valid_variable_values(values_client):
+    client, transport = values_client
+    request = GraphQLRequest(
+        values_query,
+        variable_values={
+            "n": 1,
+            "filter": {"name": "a", "color": "RED", "tags": ["t"]},
+            "colors": "GREEN",
+        },
+    )
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+def test_execute_batch_rejects_invalid_variable_value(values_client):
+    client, transport = values_client
+    valid_request = GraphQLRequest(values_query, variable_values={"n": 1})
+    invalid_request = GraphQLRequest(values_query, variable_values={"n": "1"})
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$n'"):
+        client.execute_batch([valid_request, invalid_request])
+
+    transport.execute_batch.assert_not_called()
+
+
+def test_validate_request_checks_variable_values(values_client):
+    client, _ = values_client
+
+    with pytest.raises(GraphQLError, match=r"Variable '\$n'"):
+        client.validate_request(GraphQLRequest(values_query, variable_values={}))
+
+    client.validate_request(GraphQLRequest(values_query, variable_values={"n": 1}))
+
+
+def test_variable_values_checked_by_default():
+    transport = mock.create_autospec(Transport, instance=True)
+    client = Client(schema=values_schema, transport=transport)
+    assert client.check_variables is True
+
+    request = GraphQLRequest(values_query, variable_values={"n": "1"})
+    with pytest.raises(GraphQLError, match=r"Variable '\$n'"):
+        client.execute(request)
+
+    transport.execute.assert_not_called()
+
+
+def test_variable_values_not_checked_without_check_variables(values_client):
+    client, transport = values_client
+    client.check_variables = False
+    request = GraphQLRequest(values_query, variable_values={"n": "1", "other": 2})
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
+@pytest.mark.parametrize("variable_values", [None, {"skip": 1}])
+def test_required_variable_check_without_selected_operation(
+    client_with_mock_transport, variable_values
+):
+    """Without a selected operation, let the backend return the error"""
+    client, transport = client_with_mock_transport
+    request = gql("""
+        query First($skip: Int!) { value(skip: $skip) }
+        query Second { value(skip: 1) }
+        """)
+    request.variable_values = variable_values
+    transport.execute.return_value = ExecutionResult(
+        errors=[GraphQLError("Must provide operation name")]
+    )
+
+    with pytest.raises(TransportQueryError, match="Must provide operation name"):
+        client.execute(request)
+    transport.execute.assert_called_once_with(request)
 
 
 @pytest.mark.online
@@ -270,6 +556,381 @@ async def test_async_transport_close_on_schema_retrieval_failure():
     assert isinstance(client.transport, AIOHTTPTransport)
     assert client.transport.session is None
 
-    import asyncio
-
     await asyncio.sleep(1)
+
+
+class _DummyAsyncTransport(AsyncTransport):
+    def __init__(self) -> None:
+        self.connect_calls = 0
+        self.close_calls = 0
+        self.events: list[str] = []
+
+    async def connect(self) -> None:
+        self.connect_calls += 1
+        self.events.append("connect")
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self.events.append("close")
+
+    async def execute(
+        self,
+        request: GraphQLRequest,
+        *args: Any,
+        **kwargs: Any,
+    ) -> ExecutionResult:
+        return ExecutionResult(data={})
+
+    async def subscribe(
+        self,
+        request: GraphQLRequest,
+        *args: Any,
+        **kwargs: Any,
+    ) -> AsyncGenerator[ExecutionResult, None]:
+        if False:  # pragma: no cover
+            yield ExecutionResult(data={})
+
+
+@pytest.mark.websockets
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_websockets():
+    """Closing a reconnecting client while connecting unblocks connect_async."""
+    import socket
+
+    from gql.transport.websockets import WebsocketsTransport
+
+    # Reserve and immediately close a localhost port so connection is refused cleanly
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        unused_port = sock.getsockname()[1]
+
+    attempted = asyncio.Event()
+    transport = WebsocketsTransport(url=f"ws://127.0.0.1:{unused_port}/graphql")
+    orig_connect = transport.connect
+
+    async def tracked_connect() -> None:
+        attempted.set()
+        await orig_connect()
+
+    transport.connect = tracked_connect  # type: ignore[method-assign]
+    client = Client(transport=transport)
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+
+    await asyncio.wait_for(attempted.wait(), timeout=2)
+    await client.close_async()
+
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert not client.session._connected_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_awaits_task_before_close():
+    """close_async() stops and awaits the connect task before closing the transport."""
+    entered_connect = asyncio.Event()
+    execute_calls = 0
+
+    class HangingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                self.events.append("connect_cancelled")
+                raise
+
+        async def execute(
+            self,
+            request: GraphQLRequest,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExecutionResult:
+            nonlocal execute_calls
+            execute_calls += 1
+            return ExecutionResult(data={})
+
+    transport = HangingConnectTransport()
+    client = Client(
+        transport=transport,
+        fetch_schema_from_transport=True,
+        batch_interval=0.01,
+    )
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    await client.close_async()
+
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert transport.events == ["connect_cancelled", "close"]
+    assert execute_calls == 0
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert not client.session._connected_event.is_set()
+    assert client.session._batch_task.done()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_same_tick_after_connect_succeeds():
+    """If close_async() runs before connect_async() resumes, raise TransportClosed."""
+    connected = asyncio.Event()
+
+    class SignalingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            connected.set()
+
+    transport = SignalingConnectTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await connected.wait()
+
+    # Preconditions: _connection_loop has already connected and set _connected_event,
+    # while connecting has not yet resumed from asyncio.wait().
+    assert transport.connect_calls == 1
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connected_event.is_set()
+    assert not connecting.done()
+
+    await client.close_async()
+
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert client.session._connect_task is None
+    assert transport.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_stop_connecting_task_propagates_caller_cancel():
+    """Cancelling a task waiting in stop_connecting_task() must not swallow cancel."""
+    entered_connect = asyncio.Event()
+    in_cleanup = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    class SlowCleanupTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                in_cleanup.set()
+                await release_cleanup.wait()
+                raise
+
+    transport = SlowCleanupTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    closing = asyncio.create_task(client.close_async())
+    await asyncio.wait_for(in_cleanup.wait(), timeout=2)
+
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(closing, timeout=2)
+
+    # Let the cancelled connect task finish cleanup; connecting must raise
+    # TransportClosed rather than hang.
+    release_cleanup.set()
+    with pytest.raises(TransportClosed):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry_connect,expected_exc",
+    [
+        (False, ConnectionRefusedError),
+        (retry(stop=stop_after_attempt(2)), RetryError),
+    ],
+)
+async def test_reconnecting_connect_failure_propagates(retry_connect, expected_exc):
+    """If retry_connect stops retrying, connect_async propagates the error."""
+
+    class FailingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            raise ConnectionRefusedError("backend unreachable")
+
+    transport = FailingConnectTransport()
+    client = Client(transport=transport, batch_interval=0.01)
+
+    with pytest.raises(expected_exc):
+        await asyncio.wait_for(
+            client.connect_async(reconnecting=True, retry_connect=retry_connect),
+            timeout=2,
+        )
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert client.session._batch_task.done()
+    assert transport.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_connect_cancelled_cleans_up():
+    """Cancelling connect_async(reconnecting=True) cleans up task and transport."""
+    entered_connect = asyncio.Event()
+
+    class BlockingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                self.events.append("connect_cancelled")
+                raise
+
+    transport = BlockingConnectTransport()
+    client = Client(transport=transport, batch_interval=0.01)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    connecting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert transport.events == ["connect_cancelled", "close"]
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    assert client.session._connect_task is None
+    assert client.session._batch_task.done()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_connect_cancelled_with_batch_task_cancelled():
+    """connect_async must not hang if the batch task is cancelled at the same time,
+    as when asyncio.run or a TaskGroup cancels all the remaining tasks."""
+    entered_connect = asyncio.Event()
+
+    class BlockingConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            entered_connect.set()
+            await asyncio.Future()
+
+    client = Client(transport=BlockingConnectTransport(), batch_interval=0.01)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    assert isinstance(client.session, ReconnectingAsyncClientSession)
+    batch_task = client.session._batch_task
+    connecting.cancel()
+    batch_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(connecting, timeout=2)
+
+    assert batch_task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_while_connecting_lost_cancellation():
+    """close_async() must not hang if the transport connect loses the cancellation,
+    as asyncio.wait_for can do on Python < 3.12 if the connection fails at the
+    same time. The default retry_connect would otherwise retry forever."""
+    entered_connect = asyncio.Event()
+
+    class LosingCancelTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            entered_connect.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise ConnectionRefusedError("connection failed")
+
+    transport = LosingCancelTransport()
+    client = Client(transport=transport)
+
+    connecting = asyncio.create_task(client.connect_async(reconnecting=True))
+    await asyncio.wait_for(entered_connect.wait(), timeout=2)
+
+    closing = asyncio.create_task(client.close_async())
+    done, _ = await asyncio.wait({closing, connecting}, timeout=2)
+    assert done == {closing, connecting}, "close_async or connect_async is hanging"
+
+    closing.result()
+    with pytest.raises(TransportClosed):
+        connecting.result()
+    assert transport.connect_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_close_after_background_reconnect_failure():
+    """close_async() succeeds cleanly even if a background reconnect task failed."""
+
+    class FailSecondConnectTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            self.connect_calls += 1
+            if self.connect_calls >= 2:
+                raise ConnectionRefusedError("reconnect failed")
+
+    transport = FailSecondConnectTransport()
+    client = Client(transport=transport)
+
+    session = await asyncio.wait_for(
+        client.connect_async(reconnecting=True, retry_connect=False),
+        timeout=2,
+    )
+    assert isinstance(session, ReconnectingAsyncClientSession)
+    connect_task = session._connect_task
+    assert connect_task is not None
+
+    # Trigger background reconnect, which fails with ConnectionRefusedError
+    session._reconnect_request_event.set()
+    while not connect_task.done():
+        await asyncio.sleep(0)
+
+    await client.close_async()
+    assert session._connect_task is None
+    assert transport.close_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_immediate_connect_and_restart_no_crosstalk():
+    """Synchronous-completing connect() wakes without deadlock and survives restart."""
+    transport = _DummyAsyncTransport()
+    client = Client(transport=transport)
+
+    session = await asyncio.wait_for(
+        client.connect_async(reconnecting=True),
+        timeout=2,
+    )
+    assert isinstance(session, ReconnectingAsyncClientSession)
+    assert transport.connect_calls == 1
+
+    # Stop and restart immediately on the same session: the previous generation's
+    # connected event must not prematurely wake the new generation.
+    await session.stop_connecting_task()
+    gate = asyncio.Event()
+
+    async def gated_connect() -> None:
+        transport.connect_calls += 1
+        await gate.wait()
+
+    session._connect_with_retries = gated_connect  # type: ignore[method-assign]
+    restarting = asyncio.create_task(session.start_connecting_task())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not restarting.done()
+
+    gate.set()
+    await asyncio.wait_for(restarting, timeout=2)
+    assert transport.connect_calls == 2
+
+    await client.close_async()

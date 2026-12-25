@@ -68,7 +68,9 @@ def client():
 def test_ast_from_value_with_input_type_and_not_mapping_value():
     obj_type = StarWarsSchema.get_type("ReviewInput")
     assert isinstance(obj_type, GraphQLInputObjectType)
-    assert ast_from_value(8, obj_type) is None
+
+    with pytest.raises(GraphQLError, match="Expected value of type 'ReviewInput'"):
+        ast_from_value(8, obj_type)
 
 
 def test_ast_from_value_with_list_type_and_non_iterable_value():

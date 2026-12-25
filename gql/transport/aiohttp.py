@@ -9,6 +9,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Tuple,
     Type,
@@ -19,12 +20,13 @@ import aiohttp
 from aiohttp import BodyPartReader, MultipartReader
 from aiohttp.client_exceptions import ClientResponseError
 from aiohttp.client_reqrep import Fingerprint
-from aiohttp.helpers import BasicAuth
+from aiohttp.helpers import BasicAuth, parse_mimetype
 from aiohttp.typedefs import LooseCookies, LooseHeaders
 from graphql import ExecutionResult
 from multidict import CIMultiDictProxy
 
 from ..graphql_request import GraphQLRequest
+from ..utils import wait_for
 from .appsync_auth import AppSyncAuthentication
 from .async_transport import AsyncTransport
 from .common.aiohttp_closed_event import create_aiohttp_closed_event
@@ -37,7 +39,7 @@ from .exceptions import (
     TransportProtocolError,
     TransportServerError,
 )
-from .file_upload import FileVar, close_files, extract_files, open_files
+from .file_upload import FileUpload, FileVar, prepare_file_upload
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +163,7 @@ class AIOHTTPTransport(AsyncTransport):
                 closed_event = create_aiohttp_closed_event(self.session)
                 await self.session.close()
                 try:
-                    await asyncio.wait_for(closed_event.wait(), self.ssl_close_timeout)
+                    await wait_for(closed_event.wait(), self.ssl_close_timeout)
                 except asyncio.TimeoutError:
                     pass
 
@@ -171,7 +173,7 @@ class AIOHTTPTransport(AsyncTransport):
         self,
         request: Union[GraphQLRequest, List[GraphQLRequest]],
         extra_args: Optional[Dict[str, Any]] = None,
-        upload_files: bool = False,
+        upload: Optional[FileUpload] = None,
     ) -> Dict[str, Any]:
 
         payload: Union[Dict, List]
@@ -180,10 +182,9 @@ class AIOHTTPTransport(AsyncTransport):
         else:
             payload = [req.payload for req in request]
 
-        if upload_files:
+        if upload is not None:
             assert isinstance(payload, Dict)
-            assert isinstance(request, GraphQLRequest)
-            post_args = self._prepare_file_uploads(request, payload)
+            post_args = self._prepare_file_uploads(upload, payload)
         else:
             post_args = {"json": payload}
 
@@ -205,26 +206,9 @@ class AIOHTTPTransport(AsyncTransport):
         return post_args
 
     def _prepare_file_uploads(
-        self, request: GraphQLRequest, payload: Dict[str, Any]
+        self, upload: FileUpload, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
-
-        # If the upload_files flag is set, then we need variable_values
-        variable_values = request.variable_values
-        assert variable_values is not None
-
-        # If we upload files, we will extract the files present in the
-        # variable_values dict and replace them by null values
-        nulled_variable_values, files = extract_files(
-            variables=variable_values,
-            file_classes=self.file_classes,
-        )
-
-        # Opening the files using the FileVar parameters
-        open_files(list(files.values()), transport_supports_streaming=True)
-        self.files = files
-
-        # Save the nulled variable values in the payload
-        payload["variables"] = nulled_variable_values
+        payload["variables"], files = upload
 
         # Prepare aiohttp to send multipart-encoded data
         data = aiohttp.FormData()
@@ -319,7 +303,9 @@ class AIOHTTPTransport(AsyncTransport):
 
         result = await self._get_json_result(response)
 
-        if "errors" not in result and "data" not in result:
+        if not isinstance(result, Mapping) or (
+            "errors" not in result and "data" not in result
+        ):
             await self._raise_response_error(
                 response, 'No "data" or "errors" keys in answer'
             )
@@ -371,22 +357,27 @@ class AIOHTTPTransport(AsyncTransport):
         if self.session is None:
             raise TransportClosed("Transport is not connected")
 
-        post_args = self._prepare_request(
-            request,
-            extra_args,
-            upload_files,
-        )
+        with prepare_file_upload(
+            request.variable_values,
+            self.file_classes,
+            enabled=upload_files,
+            transport_supports_streaming=True,
+        ) as upload:
+            post_args = self._prepare_request(
+                request,
+                extra_args,
+                upload,
+            )
 
-        try:
-            async with self.session.post(self.url, ssl=self.ssl, **post_args) as resp:
-                return await self._prepare_result(resp)
-        except TransportError:
-            raise
-        except Exception as e:
-            raise TransportConnectionFailed(str(e)) from e
-        finally:
-            if upload_files:
-                close_files(list(self.files.values()))
+            try:
+                async with self.session.post(
+                    self.url, ssl=self.ssl, **post_args
+                ) as resp:
+                    return await self._prepare_result(resp)
+            except TransportError:
+                raise
+            except Exception as e:
+                raise TransportConnectionFailed(str(e)) from e
 
     async def execute_batch(
         self,
@@ -469,10 +460,13 @@ class AIOHTTPTransport(AsyncTransport):
                     yield await self._prepare_result(resp)
                     return
 
+                # Note: the boundary is chosen by the server
+                mimetype = parse_mimetype(initial_content_type)
+                spec = mimetype.parameters.get("subscriptionspec", "")
                 if (
-                    ("multipart/mixed" not in initial_content_type)
-                    or ("boundary=graphql" not in initial_content_type)
-                    or ("subscriptionSpec=1.0" not in initial_content_type)
+                    (mimetype.type, mimetype.subtype) != ("multipart", "mixed")
+                    or not mimetype.parameters.get("boundary")
+                    or not spec.startswith("1.0")
                 ):
                     raise TransportProtocolError(
                         f"Unexpected content-type: {initial_content_type}. "

@@ -811,6 +811,9 @@ async def test_subscribe_on_closing_transport(server, subscription_str):
     subscription = gql(subscription_str.format(count=count))
 
     async with client as session:
+        assert isinstance(session.transport, AIOHTTPWebsocketsTransport)
+        assert session.transport.adapter.websocket is not None
+
         session.transport.adapter.websocket._writer._closing = True
 
         with pytest.raises(TransportConnectionFailed):
@@ -834,6 +837,7 @@ async def test_subscribe_on_null_transport(server, subscription_str):
     subscription = gql(subscription_str.format(count=count))
 
     async with client as session:
+        assert isinstance(session.transport, AIOHTTPWebsocketsTransport)
 
         session.transport.adapter.websocket = None
         with pytest.raises(TransportConnectionFailed):

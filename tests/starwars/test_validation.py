@@ -95,10 +95,11 @@ def client(request):
     return request.getfixturevalue(request.param)
 
 
-def validation_errors(client, query):
+def validation_errors(client, query, variable_values=None):
     query = gql(query)
+    query.variable_values = variable_values
     try:
-        client.validate(query)
+        client.validate_request(query)
         return False
     except Exception:
         return True
@@ -230,7 +231,7 @@ def test_include_directive(client):
           }
         }
     """
-    assert not validation_errors(client, query)
+    assert not validation_errors(client, query, {"with_friends": True})
 
 
 def test_skip_directive(client):
@@ -244,7 +245,7 @@ def test_skip_directive(client):
           }
         }
     """
-    assert not validation_errors(client, query)
+    assert not validation_errors(client, query, {"without_friends": True})
 
 
 def test_build_client_schema_invalid_introspection():
