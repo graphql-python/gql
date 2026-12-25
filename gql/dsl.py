@@ -648,8 +648,8 @@ class DSLSelector(ABC):
 
     def __init__(
         self,
-        *fields: DSLSelectable,
-        **fields_with_alias: DSLSelectableWithAlias,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ):
         """:meta private:"""
         self.selection_set = SelectionSetNode(selections=())
@@ -663,24 +663,73 @@ class DSLSelector(ABC):
             "Any DSLSelector subclass must have a is_valid_field method"
         )  # pragma: no cover
 
+    def _selection_type(self) -> Union[GraphQLObjectType, GraphQLInterfaceType]:
+        """Return the GraphQL type in which the fields are selected,
+        to find the fields selected by name.
+
+        :meta private:
+        """
+        raise TypeError(
+            f"Fields cannot be selected by name in {self!r}. "
+            "Please provide DSLField instances instead."
+        )
+
+    def _field_from_name(self, name: str) -> DSLSelectable:
+        """Return the field to select from its name.
+
+        :meta private:
+        """
+        if name == "__typename":
+            return DSLMetaField("__typename")
+
+        type_ = self._selection_type()
+
+        field_def = _get_field_definition(type_, name)
+
+        if field_def is None:
+            raise GraphQLError(f"Field {name} does not exist in type {type_.name}.")
+
+        formatted_name, field = field_def
+
+        return DSLField(formatted_name, type_, field)
+
     def select(
         self,
-        *fields: DSLSelectable,
-        **fields_with_alias: DSLSelectableWithAlias,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ) -> Any:
         r"""Select the fields which should be added.
 
-        :param \*fields: fields or fragments
-        :type \*fields: DSLSelectable
-        :param \**fields_with_alias: fields or fragments with alias as key
-        :type \**fields_with_alias: DSLSelectable
+        The fields can also be provided by name as strings, for fields which
+        don't need any argument or children field: :code:`select("name")`
+        is equivalent to :code:`select(ds.Character.name)`.
+
+        :param \*fields: fields or fragments, or field names
+        :type \*fields: DSLSelectable | str
+        :param \**fields_with_alias: fields or field names with alias as key
+        :type \**fields_with_alias: DSLSelectableWithAlias | str
 
         :raises TypeError: if an argument is not an instance of :class:`DSLSelectable`
+            or a field name, or if fields cannot be selected by name
         :raises graphql.error.GraphQLError: if an argument is not a valid field
         """
+        # Get the fields provided by name
+        selected_fields: Tuple[DSLSelectable, ...] = tuple(
+            self._field_from_name(field) if isinstance(field, str) else field
+            for field in fields
+        )
+        selected_fields_with_alias: Dict[str, DSLSelectableWithAlias] = {
+            alias: (
+                cast(DSLSelectableWithAlias, self._field_from_name(field))
+                if isinstance(field, str)
+                else field
+            )
+            for alias, field in fields_with_alias.items()
+        }
+
         # Concatenate fields without and with alias
         added_fields: Tuple[DSLSelectable, ...] = DSLField.get_aliased_fields(
-            fields, fields_with_alias
+            selected_fields, selected_fields_with_alias
         )
 
         # Check that each field is valid
@@ -730,8 +779,8 @@ class DSLExecutable(DSLSelector, DSLDirectable):
 
     def __init__(
         self,
-        *fields: DSLSelectable,
-        **fields_with_alias: DSLSelectableWithAlias,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ):
         r"""Given arguments of type :class:`DSLSelectable` containing GraphQL requests,
         generate an operation which can be converted to a Document
@@ -978,6 +1027,22 @@ class DSLVariableDefinitions:
         )
 
 
+def _get_field_definition(
+    type_: Union[GraphQLObjectType, GraphQLInterfaceType], name: str
+) -> Optional[Tuple[str, GraphQLField]]:
+    """Return the name and the definition of a field of a type,
+    with the name also accepted in snake_case, or None if not found."""
+
+    camel_cased_name = to_camel_case(name)
+
+    if name in type_.fields:
+        return name, type_.fields[name]
+    elif camel_cased_name in type_.fields:
+        return camel_cased_name, type_.fields[camel_cased_name]
+
+    return None
+
+
 class DSLType:
     """The DSLType represents a GraphQL type for the DSL code.
 
@@ -1021,18 +1086,14 @@ class DSLType:
         :return: :class:`DSLField` instance
         :raises AttributeError: if the field name does not exist in the type
         """
-        camel_cased_name = to_camel_case(name)
+        field_def = _get_field_definition(self._type, name)
 
-        if name in self._type.fields:
-            formatted_name = name
-            field = self._type.fields[name]
-        elif camel_cased_name in self._type.fields:
-            formatted_name = camel_cased_name
-            field = self._type.fields[camel_cased_name]
-        else:
+        if field_def is None:
             raise AttributeError(
                 f"Field {name} does not exist in type {self._type.name}."
             )
+
+        formatted_name, field = field_def
 
         return DSLField(formatted_name, self._type, field, self)
 
@@ -1072,6 +1133,17 @@ class DSLFragmentSelector(DSLSelector):
 
         return False
 
+    def _selection_type(self) -> Union[GraphQLObjectType, GraphQLInterfaceType]:
+        """:meta private:"""
+        fragment_type = getattr(self, "_type", None)
+
+        if fragment_type is None:
+            raise AttributeError(
+                "Missing type condition. Please use .on(type_condition) method"
+            )
+
+        return fragment_type
+
 
 class DSLFieldSelector(DSLSelector):
     """Class used to define the
@@ -1104,6 +1176,17 @@ class DSLFieldSelector(DSLSelector):
             return parent_type.fields[field.name].type == field.field.type
 
         return False
+
+    def _selection_type(self) -> Union[GraphQLObjectType, GraphQLInterfaceType]:
+        """:meta private:"""
+        assert isinstance(self, DSLField)
+
+        field_type = get_named_type(self.field.type)
+
+        if not isinstance(field_type, (GraphQLObjectType, GraphQLInterfaceType)):
+            raise GraphQLError(f"Fields cannot be selected by name in {self!r}.")
+
+        return field_type
 
 
 class DSLField(DSLSelectableWithAlias, DSLFieldSelector):
@@ -1218,7 +1301,9 @@ class DSLField(DSLSelectableWithAlias, DSLFieldSelector):
         return arg
 
     def select(
-        self, *fields: DSLSelectable, **fields_with_alias: DSLSelectableWithAlias
+        self,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ) -> Self:
         """Calling :meth:`select <gql.dsl.DSLSelector.select>` method with
         corrected typing hints
@@ -1353,8 +1438,8 @@ class DSLInlineFragment(DSLSelectable, DSLFragmentSelector):
 
     def __init__(
         self,
-        *fields: DSLSelectable,
-        **fields_with_alias: DSLSelectableWithAlias,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ):
         r"""Initialize the DSLInlineFragment.
 
@@ -1375,7 +1460,9 @@ class DSLInlineFragment(DSLSelectable, DSLFragmentSelector):
         DSLDirectable.__init__(self)
 
     def select(
-        self, *fields: DSLSelectable, **fields_with_alias: DSLSelectableWithAlias
+        self,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ) -> Self:
         """Calling :meth:`select <gql.dsl.DSLSelector.select>` method with
         corrected typing hints
@@ -1563,7 +1650,9 @@ class DSLFragment(DSLSelectable, DSLFragmentSelector, DSLExecutable):
         return DSLFragmentSpread(self)
 
     def select(
-        self, *fields: DSLSelectable, **fields_with_alias: DSLSelectableWithAlias
+        self,
+        *fields: Union[DSLSelectable, str],
+        **fields_with_alias: Union[DSLSelectableWithAlias, str],
     ) -> Self:
         """Calling :meth:`select <gql.dsl.DSLSelector.select>` method with
         corrected typing hints

@@ -83,6 +83,25 @@ As you can select children fields of any object type, you can construct your com
         ds.Character.friends.select(ds.Character.name),
     )
 
+The fields which don't need any argument or children field can also be selected
+by their name, as the type of the parent field is known.
+This query tree is equivalent to the one above::
+
+    ds.Query.hero.select(
+        "id",
+        "name",
+        ds.Character.friends.select("name"),
+    )
+
+The names can also be provided in snake_case (:code:`"appears_in"` for the
+:code:`appearsIn` field), and the :code:`__typename` meta-field can be selected
+with :code:`"__typename"`.
+
+.. note::
+    Fields cannot be selected by name directly in an operation,
+    as the operations are not linked to the schema.
+    Use :code:`DSLQuery(ds.Query.hero)` instead of :code:`DSLQuery("hero")`.
+
 Once your root query fields are defined, you can put them in an operation using
 :class:`DSLQuery <gql.dsl.DSLQuery>`,
 :class:`DSLMutation <gql.dsl.DSLMutation>` or
