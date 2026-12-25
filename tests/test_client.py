@@ -937,10 +937,13 @@ async def test_reconnecting_immediate_connect_and_restart_no_crosstalk():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("batch_interval", [0, 0.01])
+@pytest.mark.parametrize("batch_interval", [0, 0.01, 0.3])
 async def test_execute_timeout_with_batch(batch_interval):
     """execute_timeout applies to manual (batch_interval=0) and automatic batches,
-    and the session can still be used afterwards."""
+    and the session can still be used afterwards.
+
+    The batch interval is not included in the timeout, so requests should succeed
+    even if the interval (0.3) is longer than the timeout (0.1)."""
 
     class SlowTransport(_DummyAsyncTransport):
         delay: float = 10
