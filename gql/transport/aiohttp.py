@@ -20,7 +20,7 @@ import aiohttp
 from aiohttp import BodyPartReader, MultipartReader
 from aiohttp.client_exceptions import ClientResponseError
 from aiohttp.client_reqrep import Fingerprint
-from aiohttp.helpers import BasicAuth
+from aiohttp.helpers import BasicAuth, parse_mimetype
 from aiohttp.typedefs import LooseCookies, LooseHeaders
 from graphql import ExecutionResult
 from multidict import CIMultiDictProxy
@@ -472,10 +472,13 @@ class AIOHTTPTransport(AsyncTransport):
                     yield await self._prepare_result(resp)
                     return
 
+                # Note: the boundary is chosen by the server
+                mimetype = parse_mimetype(initial_content_type)
+                spec = mimetype.parameters.get("subscriptionspec", "")
                 if (
-                    ("multipart/mixed" not in initial_content_type)
-                    or ("boundary=graphql" not in initial_content_type)
-                    or ("subscriptionSpec=1.0" not in initial_content_type)
+                    (mimetype.type, mimetype.subtype) != ("multipart", "mixed")
+                    or not mimetype.parameters.get("boundary")
+                    or not spec.startswith("1.0")
                 ):
                     raise TransportProtocolError(
                         f"Unexpected content-type: {initial_content_type}. "
