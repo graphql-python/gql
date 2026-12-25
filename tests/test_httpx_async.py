@@ -808,21 +808,6 @@ async def test_httpx_file_upload(aiohttp_server):
 
             file_path = test_file.filename
 
-            # Using an opened file
-            with open(file_path, "rb") as f:
-
-                query.variable_values = {"file": f, "other_var": 42}
-
-                # Execute query asynchronously
-                with pytest.warns(
-                    DeprecationWarning,
-                    match="Not using FileVar for file upload is deprecated",
-                ):
-                    result = await session.execute(query, upload_files=True)
-
-            success = result["success"]
-            assert success
-
             # Using an opened file inside a FileVar object
             with open(file_path, "rb") as f:
 

@@ -614,18 +614,6 @@ async def test_httpx_file_upload(aiohttp_server, run_sync_test):
 
                 file_path = test_file.filename
 
-                # Using an opened file
-                with open(file_path, "rb") as f:
-
-                    query.variable_values = {"file": f, "other_var": 42}
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
-
-                    assert execution_result["success"]
-
                 # Using an opened file inside a FileVar object
                 with open(file_path, "rb") as f:
 
@@ -676,21 +664,6 @@ async def test_httpx_file_upload_with_content_type(aiohttp_server, run_sync_test
                 query = gql(file_upload_mutation_1)
 
                 file_path = test_file.filename
-
-                # Using an opened file
-                with open(file_path, "rb") as f:
-
-                    # Setting the content_type
-                    f.content_type = "application/pdf"  # type: ignore
-
-                    query.variable_values = {"file": f, "other_var": 42}
-                    with pytest.warns(
-                        DeprecationWarning,
-                        match="Not using FileVar for file upload is deprecated",
-                    ):
-                        execution_result = session.execute(query, upload_files=True)
-
-                    assert execution_result["success"]
 
                 # Using FileVar
                 query.variable_values = {

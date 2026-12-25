@@ -1,4 +1,3 @@
-import io
 import json
 import logging
 from http.cookiejar import CookieJar
@@ -11,8 +10,6 @@ from typing import (
     Mapping,
     NoReturn,
     Optional,
-    Tuple,
-    Type,
     Union,
 )
 
@@ -46,7 +43,6 @@ class RequestsHTTPTransport(Transport):
     The transport uses the requests library to send HTTP POST requests.
     """
 
-    file_classes: Tuple[Type[Any], ...] = (io.IOBase,)
     _default_retry_codes = (429, 500, 502, 503, 504)
 
     def __init__(
@@ -263,7 +259,7 @@ class RequestsHTTPTransport(Transport):
             raise TransportClosed("Transport is not connected")
 
         with prepare_file_upload(
-            request.variable_values, self.file_classes, enabled=upload_files
+            request.variable_values, enabled=upload_files
         ) as upload:
             post_args = self._prepare_request(
                 request,

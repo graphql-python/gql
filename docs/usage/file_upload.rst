@@ -58,6 +58,8 @@ you can set the :code:`content_type` attribute of :class:`FileVar <gql.FileVar>`
 Setting the uploaded file name
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+By default, the uploaded filename is the name of the file, without its directory.
+
 To modify the uploaded filename, use the :code:`filename` attribute of :class:`FileVar <gql.FileVar>`:
 
 .. code-block:: python
@@ -142,7 +144,7 @@ setting the `streaming` argument of :class:`FileVar <gql.FileVar>` to `True`
     ''')
 
     f1 = FileVar(
-        file_name='YOUR_FILE_PATH',
+        'YOUR_FILE_PATH',
         streaming=True,
     )
 
@@ -185,7 +187,8 @@ In order to do that, you need to:
 
 * get the response from an aiohttp request and then get the StreamReader instance
   from `resp.content`
-* provide the StreamReader instance to the `variable_values` attribute of your query
+* provide the StreamReader instance, inside a :class:`FileVar <gql.FileVar>`,
+  to the `variable_values` attribute of your query
 
 Example:
 
