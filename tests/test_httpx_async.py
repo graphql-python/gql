@@ -752,7 +752,7 @@ async def test_interrupted_upload_closes_every_file(tmp_path, stage, expected):
     middle = TrackedFileVar if stage == "cancel" else BrokenClose
     files = [TrackedFileVar(str(path)), middle(str(path)), TrackedFileVar(str(path))]
     if stage == "open":
-        files.append(FileVar(str(tmp_path / "missing")))
+        files.append(TrackedFileVar(str(tmp_path / "missing")))
     query = gql(file_upload_mutation_1)
     query.variable_values = {"file": files}
     transport = HTTPXAsyncTransport(
