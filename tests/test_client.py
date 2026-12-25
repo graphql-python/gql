@@ -1015,3 +1015,47 @@ async def test_connect_cleanup_if_cancelled_while_fetching_schema():
         await asyncio.wait_for(client.connect_async(), timeout=0.1)
 
     assert transport.events == ["connect", "close"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["serialize", "parse"])
+async def test_reconnecting_no_retry_on_local_errors(step):
+    """Errors in the serialization of the variables or in the parsing of the result
+    should be raised directly, without sending the request again."""
+
+    def fail(value):
+        raise ValueError("invalid money")
+
+    schema = build_schema("""
+        scalar Money
+        type Query { balance: Money }
+        type Mutation { pay(amount: Money): Money }
+        """)
+    money = schema.type_map["Money"]
+    setattr(money, "serialize" if step == "serialize" else "parse_value", fail)
+
+    class PaymentTransport(_DummyAsyncTransport):
+        async def execute(self, request, *args, **kwargs):
+            self.events.append("execute")
+            return ExecutionResult(data={"pay": "100"})
+
+    transport = PaymentTransport()
+    client = Client(schema=schema, transport=transport, check_variables=False)
+    session = await client.connect_async(reconnecting=True)
+
+    request = GraphQLRequest(
+        "mutation ($amount: Money) { pay(amount: $amount) }",
+        variable_values={"amount": 100},
+    )
+
+    with pytest.raises(ValueError, match="invalid money"):
+        await asyncio.wait_for(
+            session.execute(
+                request, serialize_variables=step == "serialize", parse_result=True
+            ),
+            timeout=0.5,
+        )
+
+    assert transport.events.count("execute") == (0 if step == "serialize" else 1)
+
+    await client.close_async()

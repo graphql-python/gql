@@ -1545,6 +1545,26 @@ class AsyncClientSession:
         finally:
             await inner_generator.aclose()
 
+    async def _send_request(
+        self,
+        request: GraphQLRequest,
+        **kwargs: Any,
+    ) -> ExecutionResult:
+        """Send an already validated and serialized request using the async transport
+        and return its result, not parsed yet."""
+
+        # Check if batching is enabled
+        if self.client.batching_enabled:
+            future_result = await self._execute_future(request)
+            return await future_result
+
+        # Execute the query with the transport with a timeout
+        with fail_after(self.client.execute_timeout):
+            return await self.transport.execute(
+                request,
+                **kwargs,
+            )
+
     async def _execute(
         self,
         request: GraphQLRequest,
@@ -1577,17 +1597,7 @@ class AsyncClientSession:
         if self.client.schema:
             request = self.client._prepare_request(request, serialize_variables)
 
-        # Check if batching is enabled
-        if self.client.batching_enabled:
-            future_result = await self._execute_future(request)
-            result = await future_result
-        else:
-            # Execute the query with the transport with a timeout
-            with fail_after(self.client.execute_timeout):
-                result = await self.transport.execute(
-                    request,
-                    **kwargs,
-                )
+        result = await self._send_request(request, **kwargs)
 
         # Unserialize the result if requested
         if self.client.schema:
@@ -2029,10 +2039,10 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
 
         self.retry_execute: _Decorator
         if retry_execute is True:
-            # Don't retry if the server or the local validation refused the request
+            # Don't retry if the server refused the request
             self.retry_execute = retry(
                 retry=retry_if_exception_type(Exception)
-                & retry_unless_exception_type((TransportQueryError, GraphQLError)),
+                & retry_unless_exception_type(TransportQueryError),
                 stop=stop_after_attempt(5),
                 wait=wait_exponential(),
             )
@@ -2157,47 +2167,33 @@ class ReconnectingAsyncClientSession(AsyncClientSession):
     async def _execute_once(
         self,
         request: GraphQLRequest,
-        *,
-        serialize_variables: Optional[bool] = None,
-        parse_result: Optional[bool] = None,
         **kwargs: Any,
     ) -> ExecutionResult:
-        """Same Coroutine as parent method _execute but requesting a
+        """Same Coroutine as parent method _send_request but requesting a
         reconnection if we receive a TransportConnectionFailed exception.
         """
 
         try:
-            answer = await super()._execute(
-                request,
-                serialize_variables=serialize_variables,
-                parse_result=parse_result,
-                **kwargs,
-            )
+            return await super()._send_request(request, **kwargs)
         except TransportConnectionFailed:
             self._reconnect_request_event.set()
             raise
 
-        return answer
-
-    async def _execute(
+    async def _send_request(
         self,
         request: GraphQLRequest,
-        *,
-        serialize_variables: Optional[bool] = None,
-        parse_result: Optional[bool] = None,
         **kwargs: Any,
     ) -> ExecutionResult:
         """Same Coroutine as parent, but with optional retries
         and requesting a reconnection if we receive a
         TransportConnectionFailed exception.
+
+        Only the sending of the request is retried. An error in the validation,
+        in the serialization or in the parsing of the result (which could cause
+        a mutation to be sent again) is raised directly.
         """
 
-        return await self._execute_with_retries(
-            request,
-            serialize_variables=serialize_variables,
-            parse_result=parse_result,
-            **kwargs,
-        )
+        return await self._execute_with_retries(request, **kwargs)
 
     async def _subscribe(
         self,
