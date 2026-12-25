@@ -381,6 +381,45 @@ passing the string ``"..."`` directly to the :meth:`__call__ <gql.dsl.DSLSchema.
         ds("...").on(ds.Human).select(ds.Human.homePlanet)
     )
 
+Select all the fields
+^^^^^^^^^^^^^^^^^^^^^
+
+Instead of selecting the children fields one by one, you can select all the
+possible children fields of a field, up to a nesting level, using the
+:meth:`select_all <gql.dsl.DSLField.select_all>` method::
+
+    query = ds.Query.hero.select_all(level=2)
+
+will generate::
+
+    hero {
+      id
+      name
+      friends {
+        id
+        name
+        appearsIn
+      }
+      appearsIn
+    }
+
+With :code:`level=1` (the default), only the leaf fields (scalars and enums) are selected.
+With :code:`level=2`, the object fields are also selected, with their own leaf fields, and so on.
+
+- the fields with required arguments are not selected, as no argument is provided.
+- for a union type, an inline fragment is selected for each possible type.
+- for an interface type, only the fields of the interface are selected.
+
+The :code:`select_all` method is also available on fragments and inline fragments,
+once their type condition is provided, and can be combined with the :code:`select` method::
+
+    query = ds.Query.human(id="1000").select_all().select(
+        best_friends=ds.Human.friends.select(ds.Character.name)
+    )
+
+.. warning::
+    The size of the query, and of the result, can grow very fast with the nesting level.
+
 Meta-fields
 ^^^^^^^^^^^
 
