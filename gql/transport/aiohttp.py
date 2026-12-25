@@ -9,6 +9,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Tuple,
     Type,
@@ -319,7 +320,9 @@ class AIOHTTPTransport(AsyncTransport):
 
         result = await self._get_json_result(response)
 
-        if "errors" not in result and "data" not in result:
+        if not isinstance(result, Mapping) or (
+            "errors" not in result and "data" not in result
+        ):
             await self._raise_response_error(
                 response, 'No "data" or "errors" keys in answer'
             )

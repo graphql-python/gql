@@ -129,6 +129,9 @@ class AppSyncWebsocketsTransport(SubscriptionTransportBase):
         try:
             json_answer = json.loads(answer)
 
+            if not isinstance(json_answer, dict):
+                raise ValueError("answer is not a dict")
+
             answer_type = str(json_answer.get("type"))
 
             if answer_type == "start_ack":

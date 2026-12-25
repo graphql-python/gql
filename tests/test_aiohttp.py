@@ -5,6 +5,7 @@ import warnings
 from typing import Mapping
 
 import pytest
+from tenacity import retry, stop_after_attempt
 
 from gql import Client, FileVar, GraphQLRequest, gql
 from gql.cli import get_parser, main
@@ -1925,3 +1926,51 @@ async def test_aiohttp_type_error_execute(aiohttp_server):
             await session.execute("qmlsdkfj")  # type: ignore[call-overload]
 
         assert "request should be a GraphQLRequest object" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_aiohttp_file_upload_retry(aiohttp_server, streaming):
+    """The same FileVar should be sent again when the request is retried"""
+    from aiohttp import web
+
+    from gql.transport.aiohttp import AIOHTTPTransport
+
+    if streaming:
+        pytest.importorskip("aiofiles")
+
+    received = []
+
+    async def handler(request):
+        reader = await request.multipart()
+        while field := await reader.next():
+            if field.name == "0":
+                received.append(await field.text())
+
+        if len(received) == 1:
+            return web.Response(status=503)
+
+        return web.json_response({"data": {"success": True}})
+
+    app = web.Application()
+    app.router.add_route("POST", "/", handler)
+    server = await aiohttp_server(app)
+
+    client = Client(transport=AIOHTTPTransport(url=server.make_url("/")))
+
+    session = await client.connect_async(
+        reconnecting=True, retry_execute=retry(stop=stop_after_attempt(2))
+    )
+
+    with TemporaryFile("file content") as test_file:
+        query = gql("mutation ($file: Upload!) { upload(file: $file) { success } }")
+        query.variable_values = {
+            "file": FileVar(test_file.filename, streaming=streaming)
+        }
+
+        result = await session.execute(query, upload_files=True)
+
+    await client.close_async()
+
+    assert result == {"success": True}
+    assert received == ["file content", "file content"]
