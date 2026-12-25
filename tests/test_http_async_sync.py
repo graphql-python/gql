@@ -1,6 +1,6 @@
 import asyncio
 import io
-import tempfile
+import os
 from typing import Any
 from unittest import mock
 
@@ -470,7 +470,7 @@ async def test_file_upload_requires_filevar(transport_name, kind):
         ("streaming", "test.txt"),
         ("opened", "test.txt"),
         ("opened_with_filename", "other.txt"),
-        ("temporary", "0"),
+        ("file_descriptor", "0"),
         ("bytes_io", "0"),
     ],
 )
@@ -519,16 +519,18 @@ async def test_file_upload_default_filename(
 
     query = gql("mutation ($file: Upload!) { upload(file: $file) }")
 
-    with open(path, "rb") as opened, tempfile.TemporaryFile() as temporary:
-        temporary.write(b"content")
-        temporary.seek(0)
+    fd = os.open(path, os.O_RDONLY)
+
+    # The name of a file opened from a file descriptor is an integer
+    with open(path, "rb") as opened, open(fd, "rb") as from_descriptor:
+        assert isinstance(from_descriptor.name, int)
 
         file_var = {
             "path": FileVar(path),
             "streaming": FileVar(path, streaming=True),
             "opened": FileVar(opened),
             "opened_with_filename": FileVar(opened, filename="other.txt"),
-            "temporary": FileVar(temporary),
+            "file_descriptor": FileVar(from_descriptor),
             "bytes_io": FileVar(io.BytesIO(b"content")),
         }[kind]
 

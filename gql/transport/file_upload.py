@@ -32,7 +32,7 @@ class FileVar:
         if self.filename is None:
             # By default we set the filename to the basename of the file.
             # The name of an opened file is not always a string
-            # (it is a file descriptor for a TemporaryFile)
+            # (it can be a file descriptor)
             name = self.f if isinstance(self.f, str) else getattr(self.f, "name", None)
             if isinstance(name, str):
                 self.filename = os.path.basename(name)
