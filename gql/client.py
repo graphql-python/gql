@@ -103,7 +103,8 @@ class Client:
         :param introspection_args: arguments passed to the
                 :meth:`gql.utilities.get_introspection_query_ast` method.
         :param execute_timeout: The maximum time in seconds for the execution of a
-                request before a TimeoutError is raised. Only used for async transports.
+                request, or of a batch of requests, before a TimeoutError is raised.
+                Only used for async transports.
                 Passing None results in waiting forever for a response.
         :param serialize_variables: whether the variable values should be
             serialized. Used for custom scalars and/or enums. Default: False.
@@ -1718,7 +1719,9 @@ class AsyncClientSession:
                 for req in requests
             ]
 
-        results = await self.transport.execute_batch(requests, **kwargs)
+        # Execute the batch with the transport with a timeout
+        with fail_after(self.client.execute_timeout):
+            results = await self.transport.execute_batch(requests, **kwargs)
 
         # Unserialize the result if requested
         if self.client.schema:

@@ -934,3 +934,42 @@ async def test_reconnecting_immediate_connect_and_restart_no_crosstalk():
     assert transport.connect_calls == 2
 
     await client.close_async()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_interval", [0, 0.01])
+async def test_execute_timeout_with_batch(batch_interval):
+    """execute_timeout applies to manual (batch_interval=0) and automatic batches,
+    and the session can still be used afterwards."""
+
+    class SlowTransport(_DummyAsyncTransport):
+        delay: float = 10
+
+        async def execute_batch(self, reqs, *args, **kwargs):
+            await asyncio.sleep(self.delay)
+            return [ExecutionResult(data={"value": 1}) for _ in reqs]
+
+    transport = SlowTransport()
+    request = gql("{ value }")
+
+    async with Client(
+        transport=transport, execute_timeout=0.1, batch_interval=batch_interval
+    ) as session:
+
+        async def run():
+            if batch_interval:
+                return await asyncio.gather(
+                    session.execute(request),
+                    session.execute(request),
+                    return_exceptions=True,
+                )
+            try:
+                return await session.execute_batch([request, request])
+            except TimeoutError as e:
+                return [e, e]
+
+        results = await asyncio.wait_for(run(), timeout=5)
+        assert [type(result) for result in results] == [TimeoutError, TimeoutError]
+
+        transport.delay = 0
+        assert await run() == [{"value": 1}, {"value": 1}]
