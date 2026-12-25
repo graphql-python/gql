@@ -19,6 +19,7 @@ from graphql import (
 from graphql import __version__ as graphql_version
 from graphql import (
     build_ast_schema,
+    build_schema,
     parse,
     print_ast,
 )
@@ -1475,8 +1476,25 @@ subscription ReviewSub @subscription {
 def test_directive_repr(ds):
     """Test DSLDirective string representation"""
     directive = ds("@include")(**{"if": True})
-    expected = "<DSLDirective @include(if=True)>"
+    expected = "<DSLDirective @include(if: true)>"
     assert repr(directive) == expected
+
+
+def test_dsl_directive_repr_with_complex_arguments(var):
+    """The repr should work for the arguments without a single value"""
+    ds = DSLSchema(build_schema("""
+        input Point { x: Int }
+        directive @test(id: ID, tags: [String], point: Point) on FIELD
+        type Query { a: Int }
+        """))
+
+    assert repr(ds("@test")) == "<DSLDirective @test>"
+
+    directive = ds("@test")(id=var.id, tags=["a", None], point={"x": 1})
+    assert (
+        repr(directive)
+        == '<DSLDirective @test(id: $id, tags: ["a", null], point: { x: 1 })>'
+    )
 
 
 def test_directive_error_handling(ds):
