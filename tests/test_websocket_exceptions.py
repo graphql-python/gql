@@ -500,3 +500,52 @@ async def test_websocket_connect_cancelled_while_waiting_for_ack():
         send_ack = True
         async with client:
             pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send_fails", [False, True])
+async def test_websocket_answer_received_before_the_end_of_send(send_fails):
+    """The answer of a query should not be lost if it is received
+    before the send method returns."""
+
+    import websockets
+
+    from gql.transport.websockets import WebsocketsTransport
+
+    async def handler(ws):
+        await WebSocketServerHelper.send_connection_ack(ws)
+        query_id = json.loads(await ws.recv())["id"]
+        await ws.send(
+            json.dumps(
+                {"type": "data", "id": query_id, "payload": {"data": {"hello": "you"}}}
+            )
+        )
+        await WebSocketServerHelper.send_complete(ws, query_id)
+        await ws.wait_closed()
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        transport = WebsocketsTransport(url=f"ws://127.0.0.1:{port}")
+
+        async with Client(transport=transport, execute_timeout=2) as session:
+
+            original_send = transport.adapter.send
+
+            async def slow_send(message):
+                await original_send(message)
+                # Leave enough time to receive the answer
+                await asyncio.sleep(50 * MS)
+                if send_fails:
+                    raise TransportConnectionFailed("send failed")
+
+            transport.adapter.send = slow_send  # type: ignore[method-assign]
+
+            if send_fails:
+                with pytest.raises(TransportConnectionFailed):
+                    await session.execute(gql("query { hello }"))
+            else:
+                result = await session.execute(gql("query { hello }"))
+                assert result == {"hello": "you"}
+
+            assert transport.listeners == {}
+            assert transport._no_more_listeners.is_set()
