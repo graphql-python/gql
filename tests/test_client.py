@@ -160,6 +160,26 @@ def test_execute_rejects_null_required_variable(
     transport.execute.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "variable_values", [None, {"skip": None}], ids=["missing", "null"]
+)
+def test_execute_accepts_missing_or_null_optional_variable(variable_values):
+    transport = mock.create_autospec(Transport, instance=True)
+    transport.execute.return_value = ExecutionResult(data={"value": 1})
+    client = Client(
+        schema="type Query { value(skip: Int): Int }",
+        transport=transport,
+        check_variables=True,
+    )
+    request = GraphQLRequest(
+        "query ($skip: Int) { value(skip: $skip) }",
+        variable_values=variable_values,
+    )
+
+    assert client.execute(request) == {"value": 1}
+    transport.execute.assert_called_once_with(request)
+
+
 def test_execute_batch_rejects_missing_required_variable(client_with_mock_transport):
     client, transport = client_with_mock_transport
     transport.execute_batch.return_value = [ExecutionResult(data={"value": 1})] * 2
