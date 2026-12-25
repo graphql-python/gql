@@ -97,9 +97,12 @@ def close_files(
         with ExitStack() as stack:
             for filevar in filevars:
                 stack.callback(filevar.close_file)
-    except Exception:
+    except Exception as close_error:
         if error is not None:
             # Preserve any original transport exception chained as the cause.
+            # The context is set explicitly because PyPy does not replace
+            # an existing context when an exception is raised again.
+            error.__context__ = close_error
             raise error
         raise
 
