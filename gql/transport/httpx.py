@@ -32,7 +32,7 @@ from .exceptions import (
     TransportProtocolError,
     TransportServerError,
 )
-from .file_upload import FileUpload, prepare_file_upload
+from .file_upload import FileUpload, get_file_map, prepare_file_upload
 
 log = logging.getLogger(__name__)
 
@@ -102,18 +102,13 @@ class _HTTPXTransport:
 
         # Prepare to send multipart-encoded data
         data: Dict[str, Any] = {}
-        file_map: Dict[str, List[str]] = {}
         file_streams: Dict[str, Tuple[str, ...]] = {}
 
-        for i, (path, file_var) in enumerate(files.items()):
-            key = str(i)
+        # Generate the file map, something like {"0": ["variables.file"]}
+        # and the files to send, something like {"0": FileVar object}
+        file_map, file_vars = get_file_map(files)
 
-            # Generate the file map
-            # path is nested in a list because the spec allows multiple pointers
-            # to the same file. But we don't support that.
-            # Will generate something like {"0": ["variables.file"]}
-            file_map[key] = [path]
-
+        for key, file_var in file_vars.items():
             name = key if file_var.filename is None else file_var.filename
 
             if file_var.content_type is None:
