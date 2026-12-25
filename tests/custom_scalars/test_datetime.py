@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
+import pytest
 from graphql.error import GraphQLError
 from graphql.language import ValueNode
 from graphql.pyutils import inspect
@@ -158,6 +159,29 @@ def test_shift_days_serialized_manually_in_variables():
     print(result)
 
     assert result["shiftDays"] == datetime.fromisoformat("2021-11-17T11:58:13.461161")
+
+
+def test_shift_days_check_variables():
+    """With check_variables, the variable values are checked after their
+    serialization, as they will be sent to the backend."""
+
+    client = Client(
+        schema=schema,
+        parse_results=True,
+        serialize_variables=True,
+        check_variables=True,
+    )
+
+    query = gql("query shift5days($time: Datetime) {shiftDays(time: $time, days: 5)}")
+    query.variable_values = {"time": datetime.fromisoformat("2021-11-12T11:58:13")}
+
+    result = client.execute(query)
+
+    assert result["shiftDays"] == datetime.fromisoformat("2021-11-17T11:58:13")
+
+    # Without serialization, the datetime object is not a valid value
+    with pytest.raises(GraphQLError, match="Cannot parse datetime value"):
+        client.execute(query, serialize_variables=False)
 
 
 def test_latest():

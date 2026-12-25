@@ -28,13 +28,12 @@ from graphql import (
     GraphQLError,
     GraphQLSchema,
     IntrospectionQuery,
-    NonNullTypeNode,
     build_ast_schema,
     get_operation_ast,
     parse,
-    print_ast,
     validate,
 )
+from graphql.execution.values import get_variable_values
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -187,12 +186,24 @@ class Client:
     def validate_request(self, request: GraphQLRequest) -> None:
         """Validate a request locally using the schema of the client.
 
-        With :code:`check_variables=True`, also check that the required variables
-        of the selected operation are provided and not null.
+        With :code:`check_variables=True`, also check the variable values of the
+        selected operation: required variables must be provided and not null,
+        the values must match the types of the variables, and all the provided
+        variables must be defined by the operation.
+
+        The variable values are checked as they will be sent to the backend,
+        so custom scalars and enums should already be serialized.
 
         :param request: the GraphQL request to validate
         :raises GraphQLError: if the request is not valid
         """
+        self._validate_document(request)
+
+        if self.check_variables:
+            self._check_undefined_variables(request)
+            self._check_variable_values(request)
+
+    def _validate_document(self, request: GraphQLRequest) -> None:
         assert (
             self.schema
         ), "Cannot validate the document locally, you need to pass a schema."
@@ -201,33 +212,82 @@ class Client:
         if validation_errors:
             raise validation_errors[0]
 
-        if not self.check_variables:
+    def _check_undefined_variables(self, request: GraphQLRequest) -> None:
+        """Raise an error if a provided variable is not defined by the operation.
+
+        Needs to be done before the serialization of the variable values,
+        which ignores those variables."""
+        if not request.variable_values:
             return
 
         operation = get_operation_ast(request.document, request.operation_name)
         if operation is None:
             return
 
-        variable_values = request.variable_values or {}
-        for definition in operation.variable_definitions or ():
-            if not isinstance(definition.type, NonNullTypeNode):
-                continue
-
-            name = definition.variable.name.value
-            if name in variable_values:
-                # An explicit null is refused even if there is a default value
-                if variable_values[name] is None:
-                    raise GraphQLError(
-                        f"Variable '${name}' of required type "
-                        f"'{print_ast(definition.type)}' must not be null.",
-                        definition,
-                    )
-            elif definition.default_value is None:
+        defined = {
+            definition.variable.name.value
+            for definition in operation.variable_definitions or ()
+        }
+        for name in request.variable_values:
+            if name not in defined:
                 raise GraphQLError(
-                    f"Variable '${name}' of required type "
-                    f"'{print_ast(definition.type)}' was not provided.",
-                    definition,
+                    f"Variable '${name}' was provided "
+                    "but is not defined by the operation."
                 )
+
+    def _check_variable_values(self, request: GraphQLRequest) -> None:
+        """Check the variable values of the selected operation, as a server would.
+
+        Needs to be done after the serialization of the variable values."""
+        assert self.schema is not None
+
+        operation = get_operation_ast(request.document, request.operation_name)
+        if operation is None:
+            return
+
+        result = get_variable_values(
+            self.schema,
+            operation.variable_definitions or (),
+            request.variable_values or {},
+        )
+        if isinstance(result, list):
+            raise result[0]
+
+    def _prepare_request(
+        self,
+        request: GraphQLRequest,
+        serialize_variables: Optional[bool],
+        validate_document: bool = True,
+    ) -> GraphQLRequest:
+        """Validate the request and serialize its variable values if requested.
+
+        :param request: the GraphQL request
+        :param serialize_variables: whether the variable values should be
+            serialized. If None, use the serialize_variables argument of the client.
+        :param validate_document: whether the request should be validated
+        :returns: the request with serialized variable values if requested
+        """
+        assert self.schema is not None
+
+        check_variables = validate_document and self.check_variables
+
+        if validate_document:
+            self._validate_document(request)
+
+        if check_variables:
+            self._check_undefined_variables(request)
+
+        # Serialize variable values for custom scalars and enums if requested
+        if request.variable_values:
+            if serialize_variables or (
+                serialize_variables is None and self.serialize_variables
+            ):
+                request = request.serialize_variable_values(self.schema)
+
+        if check_variables:
+            self._check_variable_values(request)
+
+        return request
 
     def _build_schema_from_introspection(
         self, execution_result: ExecutionResult
@@ -959,14 +1019,7 @@ class SyncClientSession:
 
         # Validate request
         if self.client.schema:
-            self.client.validate_request(request)
-
-            # Parse variable values for custom scalars if requested
-            if request.variable_values is not None:
-                if serialize_variables or (
-                    serialize_variables is None and self.client.serialize_variables
-                ):
-                    request = request.serialize_variable_values(self.client.schema)
+            request = self.client._prepare_request(request, serialize_variables)
 
         if self.client.batching_enabled:
             future_result = self._execute_future(request)
@@ -1099,23 +1152,14 @@ class SyncClientSession:
 
         # Validate requests
         if self.client.schema:
-
-            if validate_document:
-                for req in requests:
-                    self.client.validate_request(req)
-
-            # Parse variable values for custom scalars if requested
-            if serialize_variables or (
-                serialize_variables is None and self.client.serialize_variables
-            ):
-                requests = [
-                    (
-                        req.serialize_variable_values(self.client.schema)
-                        if req.variable_values is not None
-                        else req
-                    )
-                    for req in requests
-                ]
+            requests = [
+                self.client._prepare_request(
+                    req,
+                    serialize_variables,
+                    validate_document=bool(validate_document),
+                )
+                for req in requests
+            ]
 
         results = self.transport.execute_batch(requests, **kwargs)
 
@@ -1378,14 +1422,7 @@ class AsyncClientSession:
 
         # Validate request
         if self.client.schema:
-            self.client.validate_request(request)
-
-            # Parse variable values for custom scalars if requested
-            if request.variable_values is not None:
-                if serialize_variables or (
-                    serialize_variables is None and self.client.serialize_variables
-                ):
-                    request = request.serialize_variable_values(self.client.schema)
+            request = self.client._prepare_request(request, serialize_variables)
 
         # Subscribe to the transport
         inner_generator: AsyncGenerator[ExecutionResult, None] = (
@@ -1537,14 +1574,7 @@ class AsyncClientSession:
 
         # Validate request
         if self.client.schema:
-            self.client.validate_request(request)
-
-            # Parse variable values for custom scalars if requested
-            if request.variable_values is not None:
-                if serialize_variables or (
-                    serialize_variables is None and self.client.serialize_variables
-                ):
-                    request = request.serialize_variable_values(self.client.schema)
+            request = self.client._prepare_request(request, serialize_variables)
 
         # Check if batching is enabled
         if self.client.batching_enabled:
@@ -1679,23 +1709,14 @@ class AsyncClientSession:
 
         # Validate requests
         if self.client.schema:
-
-            if validate_document:
-                for req in requests:
-                    self.client.validate_request(req)
-
-            # Parse variable values for custom scalars if requested
-            if serialize_variables or (
-                serialize_variables is None and self.client.serialize_variables
-            ):
-                requests = [
-                    (
-                        req.serialize_variable_values(self.client.schema)
-                        if req.variable_values is not None
-                        else req
-                    )
-                    for req in requests
-                ]
+            requests = [
+                self.client._prepare_request(
+                    req,
+                    serialize_variables,
+                    validate_document=bool(validate_document),
+                )
+                for req in requests
+            ]
 
         results = await self.transport.execute_batch(requests, **kwargs)
 

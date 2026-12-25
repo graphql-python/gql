@@ -51,7 +51,7 @@ async def test_reconnecting_session_does_not_retry_validation_errors(query, erro
     session = await client.connect_async(reconnecting=True, retry_connect=False)
     try:
         with patch.object(
-            client, "validate_request", wraps=client.validate_request
+            client, "_validate_document", wraps=client._validate_document
         ) as validate:
             with pytest.raises(graphql.GraphQLError, match=error):
                 await session.execute(gql(query))
