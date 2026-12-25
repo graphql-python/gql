@@ -1,4 +1,3 @@
-import warnings
 from typing import Any, Dict, Optional, Union
 
 from graphql import DocumentNode, GraphQLSchema, Source, parse, print_ast
@@ -91,18 +90,22 @@ class GraphQLRequest:
         return str(self.payload)
 
 
-def check_request(
-    request: Union[GraphQLRequest, DocumentNode],
-    kwargs: Dict[str, Any],
-) -> GraphQLRequest:
+def check_request(request: GraphQLRequest, kwargs: Dict[str, Any]) -> None:
     """Check the arguments of the execute and subscribe methods.
-
-    Using a DocumentNode instead of a GraphQLRequest is still supported for now.
 
     The old variable_values and operation_name arguments are refused here because
     the extra arguments are not always received by a transport method which
     would refuse them (they are ignored if the batching is enabled).
+
+    :raises TypeError: if the request is not a GraphQLRequest or if a removed
+        argument is used.
     """
+
+    if not isinstance(request, GraphQLRequest):
+        raise TypeError(
+            f"request should be a GraphQLRequest object, not {type(request).__name__}. "
+            "Please use gql(...) or GraphQLRequest(...) to create it."
+        )
 
     for name in ("variable_values", "operation_name"):
         if name in kwargs:
@@ -110,19 +113,3 @@ def check_request(
                 f"The {name} argument of the execute and subscribe methods has been "
                 f"removed. Please use the {name} attribute of GraphQLRequest instead."
             )
-
-    if isinstance(request, DocumentNode):
-        warnings.warn(
-            (
-                "Using a DocumentNode is deprecated. Please use a "
-                "GraphQLRequest instead."
-            ),
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        request = GraphQLRequest(request)
-
-    if not isinstance(request, GraphQLRequest):
-        raise TypeError("request should be a GraphQLRequest object")
-
-    return request

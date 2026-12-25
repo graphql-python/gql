@@ -1014,7 +1014,7 @@ class SyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        request = check_request(request, kwargs)
+        check_request(request, kwargs)
 
         # Validate request
         if self.client.schema:
@@ -1415,7 +1415,7 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport subscribe method."""
 
-        request = check_request(request, kwargs)
+        check_request(request, kwargs)
 
         # Validate request
         if self.client.schema:
@@ -1585,7 +1585,7 @@ class AsyncClientSession:
 
         The extra arguments are passed to the transport execute method."""
 
-        request = check_request(request, kwargs)
+        check_request(request, kwargs)
 
         # Validate request
         if self.client.schema:

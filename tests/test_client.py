@@ -1088,3 +1088,29 @@ async def test_removed_execute_arguments(kwargs):
         with pytest.raises(TypeError, match=match):
             async for _ in session.subscribe(query, **kwargs):
                 pass  # pragma: no cover
+
+
+@pytest.mark.asyncio
+async def test_execute_requires_a_graphql_request():
+    """A DocumentNode or a string should be converted to a GraphQLRequest"""
+
+    class UnusedTransport(Transport):
+        def execute(self, request, **kwargs):
+            raise AssertionError("not reached")  # pragma: no cover
+
+    schema = build_schema("type Query { a: Int }")
+
+    for request in (parse("{ a }"), "{ a }"):
+        match = f"should be a GraphQLRequest object, not {type(request).__name__}"
+
+        with Client(transport=UnusedTransport()) as sync_session:
+            with pytest.raises(TypeError, match=match):
+                sync_session.execute(request)  # type: ignore
+
+        async with Client(schema=schema) as session:
+            with pytest.raises(TypeError, match=match):
+                await session.execute(request)  # type: ignore
+
+            with pytest.raises(TypeError, match=match):
+                async for _ in session.subscribe(request):  # type: ignore
+                    pass  # pragma: no cover
