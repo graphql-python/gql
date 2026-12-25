@@ -7,6 +7,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     NoReturn,
     Optional,
     Tuple,
@@ -170,7 +171,9 @@ class _HTTPXTransport:
 
         result = self._get_json_result(response)
 
-        if "errors" not in result and "data" not in result:
+        if not isinstance(result, Mapping) or (
+            "errors" not in result and "data" not in result
+        ):
             self._raise_response_error(response, 'No "data" or "errors" keys in answer')
 
         return ExecutionResult(
