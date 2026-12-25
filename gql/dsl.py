@@ -915,6 +915,28 @@ class DSLSubscription(DSLOperation):
         return DirectiveLocation.SUBSCRIPTION in directive.directive_def.locations
 
 
+def _get_strictest_type(
+    first: GraphQLInputType, second: GraphQLInputType
+) -> Optional[GraphQLInputType]:
+    """Return the type of a variable which can be used for both types,
+    or None if the types are incompatible."""
+
+    if isinstance(first, GraphQLNonNull) or isinstance(second, GraphQLNonNull):
+        nullable_type = _get_strictest_type(
+            first.of_type if isinstance(first, GraphQLNonNull) else first,
+            second.of_type if isinstance(second, GraphQLNonNull) else second,
+        )
+        return (
+            None if nullable_type is None else GraphQLNonNull(cast(Any, nullable_type))
+        )
+
+    if isinstance(first, GraphQLList) and isinstance(second, GraphQLList):
+        item_type = _get_strictest_type(first.of_type, second.of_type)
+        return None if item_type is None else GraphQLList(item_type)
+
+    return first if first is second else None
+
+
 class DSLVariable(DSLDirectable):
     """The DSLVariable represents a single variable defined in a GraphQL operation
 
@@ -955,6 +977,15 @@ class DSLVariable(DSLDirectable):
         return NamedTypeNode(name=NameNode(value=type_.name))
 
     def set_type(self, type_: GraphQLInputType) -> Self:
+        """Set the type of the variable from the argument which receives it.
+
+        If the variable is used multiple times, keep the strictest type
+        (:code:`ID!` if it is used both for :code:`ID!` and :code:`ID`).
+        If the types are incompatible, the last one is used.
+        """
+        if self.type is not None:
+            type_ = _get_strictest_type(self.type, type_) or type_
+
         self.type = type_
         self.ast_variable_type = self.to_ast_type(type_)
         return self
