@@ -427,6 +427,11 @@ With :code:`level=2`, the object fields are also selected, with their own leaf f
 
 - the fields with required arguments are not selected, as no argument is provided.
 - for a union type, an inline fragment is selected for each possible type.
+  If a field has a type which conflicts with the field of the same name of a previous
+  possible type, it is selected with an alias made of the field name and the type name.
+  For example, if :code:`rating` is an :code:`Int` for a :code:`Book` but a :code:`String`
+  for a :code:`Magazine`, then the rating of a magazine will be returned
+  as :code:`rating_Magazine`.
 - for an interface type, only the fields of the interface are selected.
 
 Options:
