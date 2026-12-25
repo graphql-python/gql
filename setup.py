@@ -16,7 +16,6 @@ console_scripts = [
 
 tests_requires = [
     "parse==1.20.2",
-    "packaging>=21.0",
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     "pytest-console-scripts==1.4.1",

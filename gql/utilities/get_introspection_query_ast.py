@@ -71,12 +71,7 @@ def get_introspection_query_ast(
     if descriptions:
         fragment_FullType.select(ds.__Type.description)
     if input_object_one_of:
-        try:
-            fragment_FullType.select(ds.__Type.isOneOf)
-        except AttributeError:  # pragma: no cover
-            raise NotImplementedError(
-                "isOneOf is only supported from graphql-core version 3.3.0a7"
-            )
+        fragment_FullType.select(ds.__Type.isOneOf)
     if specified_by_url:
         fragment_FullType.select(ds.__Type.specifiedByURL)
 

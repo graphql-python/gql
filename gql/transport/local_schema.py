@@ -64,8 +64,8 @@ class LocalSchemaTransport(AsyncTransport):
 
     @staticmethod
     async def _await_if_necessary(obj):
-        """This method is necessary to work with
-        graphql-core versions < and >= 3.3.0a3"""
+        """The subscribe method of graphql-core returns a coroutine only if
+        the subscribe resolver is async"""
         return await obj if asyncio.iscoroutine(obj) else obj
 
     async def subscribe(

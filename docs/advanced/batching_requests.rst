@@ -90,7 +90,7 @@ If your code execute multiple requests independently in a short time
 (either from different threads in sync code, or from different asyncio tasks in async code),
 then you can use gql automatic batching of request functionality.
 
-You define a :code:`batching_interval` in your :class:`Client <gql.Client>`
+You define a :code:`batch_interval` in your :class:`Client <gql.Client>`
 and each time a new execution request is received through an `execute` method,
 we will wait that interval (in seconds) for other requests to arrive
 before sending all the requests received in that interval in a single batch.

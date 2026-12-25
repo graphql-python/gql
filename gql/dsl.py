@@ -193,8 +193,7 @@ def ast_from_value(value: Any, type_: GraphQLInputType) -> Optional[ValueNode]:
         type_ = cast(GraphQLList, type_)
         item_type = type_.of_type
         if is_input_object_type(get_named_type(item_type)):
-            # Older graphql-core releases count memoryview as an input list.
-            is_list_value = is_iterable(value) and not isinstance(value, memoryview)
+            is_list_value = is_iterable(value)
         else:
             is_list_value = isinstance(value, Iterable) and not isinstance(value, str)
         if is_list_value:
