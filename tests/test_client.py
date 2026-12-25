@@ -976,3 +976,42 @@ async def test_execute_timeout_with_batch(batch_interval):
 
         transport.delay = 0
         assert await run() == [{"value": 1}, {"value": 1}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_connect_cleanup_if_not_connected(cancelled):
+    """If the connection fails or is cancelled, the transport should be closed
+    and the batching task should be stopped."""
+
+    class FailingTransport(_DummyAsyncTransport):
+        async def connect(self) -> None:
+            await super().connect()
+            if cancelled:
+                await asyncio.sleep(10)
+            raise ValueError("connection failed")
+
+    transport = FailingTransport()
+    client = Client(transport=transport, batch_interval=0.01)
+    tasks_before = asyncio.all_tasks()
+
+    with pytest.raises(asyncio.TimeoutError if cancelled else ValueError):
+        await asyncio.wait_for(client.connect_async(), timeout=0.1)
+
+    assert transport.events == ["connect", "close"]
+    assert asyncio.all_tasks() == tasks_before
+
+
+@pytest.mark.asyncio
+async def test_connect_cleanup_if_cancelled_while_fetching_schema():
+    class SlowTransport(_DummyAsyncTransport):
+        async def execute(self, request, *args, **kwargs):
+            await asyncio.sleep(10)
+
+    transport = SlowTransport()
+    client = Client(transport=transport, fetch_schema_from_transport=True)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(client.connect_async(), timeout=0.1)
+
+    assert transport.events == ["connect", "close"]

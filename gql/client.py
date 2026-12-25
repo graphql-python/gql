@@ -910,7 +910,7 @@ class Client:
         try:
             if self.fetch_schema_from_transport and not self.schema:
                 await self.session.fetch_schema()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             # we don't know what type of exception is thrown here because it
             # depends on the underlying transport; we just make sure that the
             # transport is closed and re-raise the exception
@@ -1940,9 +1940,11 @@ class AsyncClientSession:
 
         try:
             await self.transport.connect()
-        except Exception as e:
+        except (Exception, asyncio.CancelledError):
+            # Note: __aexit__ is not called if the connection fails or is cancelled
+            await self._batch_cleanup()
             await self.transport.close()
-            raise e
+            raise
 
     async def close(self) -> None:
         """Close the transport and cleanup the batching task if batching is enabled.

@@ -468,3 +468,35 @@ def test_appsync_answer_is_not_a_dict():
 
     with pytest.raises(TransportProtocolError):
         transport._parse_answer("[]")
+
+
+@pytest.mark.asyncio
+async def test_websocket_connect_cancelled_while_waiting_for_ack():
+    """If the connection is cancelled, the websocket should be closed
+    and it should be possible to connect again."""
+
+    import websockets
+
+    from gql.transport.websockets import WebsocketsTransport
+
+    send_ack = False
+    closed = asyncio.Event()
+
+    async def handler(ws):
+        if send_ack:
+            await WebSocketServerHelper.send_connection_ack(ws)
+        await ws.wait_closed()
+        closed.set()
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = Client(transport=WebsocketsTransport(url=f"ws://127.0.0.1:{port}"))
+
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(client.connect_async(), timeout=0.2)
+
+        await asyncio.wait_for(closed.wait(), timeout=2)
+
+        send_ack = True
+        async with client:
+            pass

@@ -401,3 +401,29 @@ async def test_aiohttp_websocket_using_cli_invalid_query(server, monkeypatch, ca
     expected_error = 'Cannot query field "bloh" on type "Continent"'
 
     assert expected_error in captured_err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external_session", [False, True])
+async def test_aiohttp_websocket_session_closed_if_connect_fails(external_session):
+    """The aiohttp session should be closed if the connection fails,
+    except if it has been provided by the user."""
+    import aiohttp
+
+    from gql.transport.aiohttp_websockets import AIOHTTPWebsocketsTransport
+
+    async with aiohttp.ClientSession() as user_session:
+        transport = AIOHTTPWebsocketsTransport(
+            url="ws://127.0.0.1:1",
+            session=user_session if external_session else None,
+        )
+
+        with pytest.raises(TransportConnectionFailed):
+            async with Client(transport=transport):
+                pass  # pragma: no cover
+
+        if external_session:
+            assert transport.adapter.session is user_session
+            assert not user_session.closed
+        else:
+            assert transport.adapter.session is None
