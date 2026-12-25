@@ -162,6 +162,11 @@ class SubscriptionTransportBase(AsyncTransport):
         self,
         request: GraphQLRequest,
     ) -> int:
+        """Send a query and return its id.
+
+        The id should be the value of next_query_id when this method is called,
+        and next_query_id should be incremented before the first await.
+        """
         raise NotImplementedError  # pragma: no cover
 
     @abstractmethod
@@ -289,17 +294,26 @@ class SubscriptionTransportBase(AsyncTransport):
         The results are sent as an ExecutionResult object.
         """
 
-        # Send the query and receive the id
-        query_id: int = await self._send_query(
-            request,
-        )
+        # The id which will be used by _send_query
+        query_id: int = self.next_query_id
 
-        # Create a queue to receive the answers for this query_id
+        # Create a queue to receive the answers for this query_id.
+        # This needs to be done before sending the query, or else the answer could be
+        # lost if it is received before _send_query returns.
         listener = ListenerQueue(query_id, send_stop=(send_stop is True))
         self.listeners[query_id] = listener
 
         # We will need to wait at close for this query to clean properly
         self._no_more_listeners.clear()
+
+        # Send the query
+        try:
+            sent_query_id = await self._send_query(request)
+        except BaseException:
+            self._remove_listener(query_id)
+            raise
+
+        assert sent_query_id == query_id
 
         try:
             # Loop over the received answers
