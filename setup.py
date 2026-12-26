@@ -4,7 +4,7 @@ from setuptools import setup, find_packages
 
 install_requires = [
     "graphql-core>=3.3.2,<3.4",
-    "yarl>=1.6,<2.0",
+    "yarl>=1.8.2,<2.0",
     "tenacity>=9.1.2,<10.0",
     "anyio>=3.0,<5",
 ]
@@ -14,24 +14,24 @@ console_scripts = [
 ]
 
 tests_requires = [
-    "parse==1.20.2",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "parse==1.22.4",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-console-scripts==1.4.1",
     "pytest-cov==7.1.0",
-    "vcrpy==8.2.1",
+    "vcrpy==10.0.0",
     "aiofiles",
 ]
 
 dev_requires = [
-    "black==26.10.1",
+    "black==26.12.0",
     "check-manifest>=0.42,<1",
-    "flake8==7.3.0",
-    "isort==8.0.1",
-    "mypy==2.1.0",
-    "sphinx>=8.1.0,<9",
+    "flake8==7.5.0",
+    "isort==9.0.2",
+    "mypy==2.5.0",
+    "sphinx>=8.1.0,<10",
     "sphinx_rtd_theme>=3.0.2,<4",
-    "sphinx-argparse==0.5.2",
+    "sphinx-argparse==0.6.1",
     "types-aiofiles",
     "types-requests",
 ] + tests_requires
