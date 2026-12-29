@@ -182,12 +182,21 @@ class RequestsHTTPTransport(Transport):
         if log.isEnabledFor(logging.DEBUG):
             log.debug(">>> %s", self.json_serialize(payload))
 
-        # Pass kwargs to requests post method
-        post_args.update(self.kwargs)
-
-        # Pass post_args to requests post method
-        if extra_args:
-            post_args.update(extra_args)
+        # Pass kwargs and extra_args to requests post method, merging headers
+        # so multipart upload Content-Type headers are preserved.
+        for override in (self.kwargs, extra_args):
+            if not override:
+                continue
+            if (
+                "headers" in post_args
+                and isinstance(post_args["headers"], Mapping)
+                and isinstance(override.get("headers"), Mapping)
+            ):
+                merged_headers = {**post_args["headers"], **override["headers"]}
+                post_args.update(override)
+                post_args["headers"] = merged_headers
+            else:
+                post_args.update(override)
 
         return post_args
 
