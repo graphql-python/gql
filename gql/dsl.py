@@ -28,6 +28,7 @@ from graphql import (
     ArgumentNode,
     BooleanValueNode,
     ConstDirectiveNode,
+    ConstValueNode,
     DirectiveLocation,
     DirectiveNode,
     DocumentNode,
@@ -946,7 +947,7 @@ class DSLVariable(DSLDirectable):
         self.name = name
         self.ast_variable_type: Optional[TypeNode] = None
         self.ast_variable_name = VariableNode(name=NameNode(value=self.name))
-        self.default_value = None
+        self.default_value: Any = Undefined
         self.type: Optional[GraphQLInputType] = None
 
         DSLDirectable.__init__(self)
@@ -1042,8 +1043,10 @@ class DSLVariableDefinitions:
                 variable=var.ast_variable_name,
                 default_value=(
                     None
-                    if var.default_value is None
-                    else ast_from_value(var.default_value, var.type)
+                    if var.default_value is Undefined
+                    else cast(
+                        ConstValueNode, ast_from_value(var.default_value, var.type)
+                    )
                 ),
                 directives=cast(Tuple[ConstDirectiveNode, ...], var.directives_ast),
             )
