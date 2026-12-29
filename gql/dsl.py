@@ -991,11 +991,21 @@ class DSLVariable(DSLDirectable):
     def is_valid_directive(self, directive: DSLDirective) -> bool:
         """Check if directive is valid for Variable definitions."""
         for arg in directive.ast_directive.arguments or ():
-            if isinstance(arg.value, VariableNode):
-                raise GraphQLError(
-                    f"Directive @{directive.name} argument value has "
-                    f"unexpected variable '${arg.value.name}' in constant location."
-                )
+            # Variables are not allowed in constant locations, including
+            # nested inside list or object argument values.
+            values: List[ValueNode] = [arg.value]
+            while values:
+                value = values.pop()
+                if isinstance(value, VariableNode):
+                    raise GraphQLError(
+                        f"Directive @{directive.name} argument value has "
+                        f"unexpected variable '${value.name.value}' "
+                        "in constant location."
+                    )
+                elif isinstance(value, ListValueNode):
+                    values.extend(reversed(value.values))
+                elif isinstance(value, ObjectValueNode):
+                    values.extend(field.value for field in reversed(value.fields))
         return (
             DirectiveLocation.VARIABLE_DEFINITION in directive.directive_def.locations
         )

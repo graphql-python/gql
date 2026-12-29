@@ -1408,6 +1408,53 @@ def test_directive_error_handling(ds):
         _ = dsl_gql(query).document
 
 
+@pytest.mark.parametrize(
+    "make_kwargs",
+    [
+        lambda var: {"single": var.other},
+        lambda var: {"items": [var.other]},
+        lambda var: {"cfg": {"a": var.other}},
+        lambda var: {"deep": [{"a": "constant"}, {"a": var.other}]},
+        lambda var: {"nested": {"items": ["constant", var.other]}},
+    ],
+)
+def test_variable_definition_directive_rejects_nested_variables(make_kwargs):
+    """Variables nested in list/object directive arguments are rejected."""
+    schema = build_schema("""
+        directive @tag(
+            single: String
+            items: [String!]
+            cfg: Cfg
+            deep: [Cfg]
+            nested: Nested
+        ) on VARIABLE_DEFINITION
+        input Cfg { a: String }
+        input Nested { items: [String!] }
+        type Query { hello(name: String): String }
+        """)
+    ds = DSLSchema(schema)
+    var = DSLVariableDefinitions()
+
+    with pytest.raises(
+        GraphQLError,
+        match=r"unexpected variable '\$other' in constant location",
+    ):
+        var.x.directives(ds("@tag")(**make_kwargs(var)))
+
+
+def test_variable_definition_directive_accepts_nested_constants():
+    """Constant list/object directive arguments remain valid."""
+    schema = build_schema("""
+        directive @tag(items: [String!], cfg: Cfg) on VARIABLE_DEFINITION
+        input Cfg { a: String }
+        type Query { hello(name: String): String }
+        """)
+    ds = DSLSchema(schema)
+    var = DSLVariableDefinitions()
+
+    var.x.directives(ds("@tag")(items=["a", "b"], cfg={"a": "c"}))
+
+
 # Parametrized tests for comprehensive directive location validation
 @pytest.fixture(
     params=[
