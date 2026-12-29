@@ -197,6 +197,27 @@ def test_add_variable_definitions(ds):
     )
 
 
+def test_explicit_null_and_omitted_variable_defaults():
+    ds = DSLSchema(build_schema("type Query { hello(a: String, b: String): String }"))
+    var = DSLVariableDefinitions()
+    op = DSLQuery(ds.Query.hello(a=var.a.default(None), b=var.b))
+    op.variable_definitions = var
+
+    assert print_ast(dsl_gql(op).document) == """query ($a: String = null, $b: String) {
+  hello(a: $a, b: $b)
+}"""
+
+
+def test_explicit_null_default_for_non_null_variable():
+    ds = DSLSchema(build_schema("type Query { hello(name: String!): String }"))
+    var = DSLVariableDefinitions()
+    op = DSLQuery(ds.Query.hello(name=var.name.default(None)))
+    op.variable_definitions = var
+
+    with pytest.raises(GraphQLError, match="Received Null value for a Non-Null type"):
+        dsl_gql(op)
+
+
 def test_add_variable_definitions_with_default_value_enum(ds):
     var = DSLVariableDefinitions()
     op = DSLMutation(
