@@ -1238,6 +1238,32 @@ async def test_requests_headers_and_auth(aiohttp_server, run_sync_test):
     assert [h.get("X-Request") for h in received] == [None, "b"]
 
 
+def test_requests_file_upload_preserves_content_type_with_extra_headers():
+    import io
+
+    from gql import FileVar
+    from gql.transport.file_upload import prepare_file_upload
+    from gql.transport.requests import RequestsHTTPTransport
+
+    transport = RequestsHTTPTransport(
+        url="http://example.com/graphql",
+        headers={"X-Session": "s"},
+    )
+    req = gql("mutation($file: Upload!) { singleUpload(file: $file) { id } }")
+    req.variable_values = {"file": FileVar(io.BytesIO(b"hello"), filename="hello.txt")}
+    with prepare_file_upload(req.variable_values, enabled=True) as upload:
+        post_args = transport._prepare_request(
+            req,
+            upload=upload,
+            extra_args={"headers": {"X-Request": "r"}},
+        )
+
+    assert post_args["headers"]["Content-Type"].startswith(
+        "multipart/form-data; boundary="
+    )
+    assert post_args["headers"]["X-Request"] == "r"
+
+
 def test_requests_verify_sent_with_each_request(monkeypatch):
     """verify is also sent with each request, as requests ignores session.verify
     if the REQUESTS_CA_BUNDLE environment variable is set"""
