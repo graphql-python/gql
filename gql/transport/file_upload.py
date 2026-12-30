@@ -173,7 +173,9 @@ def extract_files(variables: Dict) -> FileUpload:
         replacing any FileVar objects with nulls and
         shunting the originals off to the side.
         """
-        if isinstance(obj, list):
+        if isinstance(obj, (list, tuple)):
+            # Tuples are valid variable values (they serialize as JSON
+            # arrays), so files nested in them must be extracted too.
             nulled_list = []
             for key, value in enumerate(obj):
                 value = recurse_extract(f"{path}.{key}", value)
