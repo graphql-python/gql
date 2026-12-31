@@ -119,6 +119,17 @@ def test_cli_parse_headers(parser):
     assert transport_args == {"headers": expected_headers}
 
 
+def test_cli_parse_headers_with_spaces_around_colon(parser):
+
+    args = parser.parse_args(
+        ["https://your_server.com", "--headers", "Authorization: Bearer blahblah"]
+    )
+
+    transport_args = get_transport_args(args)
+
+    assert transport_args == {"headers": {"Authorization": "Bearer blahblah"}}
+
+
 def test_cli_parse_headers_invalid_header(parser):
 
     args = parser.parse_args(

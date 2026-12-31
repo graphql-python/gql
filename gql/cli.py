@@ -221,7 +221,9 @@ def get_transport_args(args: Namespace) -> Dict[str, Any]:
                 # Split only the first colon (throw a ValueError if no colon is present)
                 header_key, header_value = header.split(":", 1)
 
-                headers[header_key] = header_value
+                # Remove the whitespace around the colon, as in "Name: value",
+                # which is not allowed in an HTTP header
+                headers[header_key.strip()] = header_value.strip()
 
             except ValueError:
                 raise ValueError(f"Invalid header: {header}")
